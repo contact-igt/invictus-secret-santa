@@ -40,9 +40,13 @@ export const likesStatus = (likes: string[]) => {
   return { ok: n > 0, status: n ? `${n} added` : "Not added" };
 };
 
+export const ORG_ADDRESS = "Organisation address — once received, the organisation will deliver it to you.";
+
 export const addressStatus = (address: string) => {
-  const ok = Boolean(address.trim());
-  return { ok, status: ok ? "Added" : "Optional" };
+  const trimmed = address.trim();
+  if (!trimmed) return { ok: false, status: "Optional" };
+  if (trimmed === ORG_ADDRESS) return { ok: true, status: "Org address" };
+  return { ok: true, status: "Added" };
 };
 
 function myTasks(task: PlayerView["task"]) {

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
-import Overview, { addressStatus, likesStatus, needsAnswer, Status } from "./Overview";
+import Overview, { addressStatus, likesStatus, needsAnswer, ORG_ADDRESS, Status } from "./Overview";
 import RevealCountdown from "./RevealCountdown";
 import { MyTask, SantaTask, TaskRequest } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
@@ -331,27 +331,63 @@ function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) =
 }
 
 function AddressForm({ saved, save }: { saved: string; save: (address: string) => Promise<void> }) {
-  const [address, setAddress] = useState(saved);
-  const { submit, busy, status, clear } = useSave(() => save(address));
+  const [optIn, setOptIn] = useState(saved !== ORG_ADDRESS);
+  const [address, setAddress] = useState(saved === ORG_ADDRESS ? "" : saved);
+  const { submit, busy, status, clear } = useSave(() => save(optIn ? address : ORG_ADDRESS));
   return (
     <form id="my-address" className="card scroll-mt-4" onSubmit={submit}>
       <CardTitle title="Your delivery address" {...addressStatus(saved)} />
       <p className="mt-2">
-        Optional. If you want to share your delivery address with your Santa, you can add it here. If you prefer not
-        to share your address, that is completely fine—just leave it blank.
+        Choose whether to share your personal delivery address or use the organisation address.
       </p>
-      <textarea
-        className="field mt-4 min-h-32"
-        aria-label="Delivery address and phone number"
-        placeholder="Full address, postcode and phone number (optional)"
-        maxLength={500}
-        value={address}
-        onChange={(e) => {
-          setAddress(e.target.value);
-          clear();
-        }}
-      />
-      <button className="btn mt-3 w-full" disabled={busy}>{busy ? "Saving…" : "Save my address"}</button>
+      <div className="mt-4 grid grid-cols-2 gap-2" role="group" aria-label="Address preference">
+        <button
+          type="button"
+          aria-pressed={optIn}
+          onClick={() => {
+            setOptIn(true);
+            clear();
+          }}
+          className={`min-h-11 rounded-full border-2 px-4 font-bold ${optIn ? "border-deep bg-deep text-white" : "border-deep/25 text-deep"}`}
+        >
+          Opt in
+        </button>
+        <button
+          type="button"
+          aria-pressed={!optIn}
+          onClick={() => {
+            setOptIn(false);
+            clear();
+          }}
+          className={`min-h-11 rounded-full border-2 px-4 font-bold ${!optIn ? "border-deep bg-deep text-white" : "border-deep/25 text-deep"}`}
+        >
+          Opt out
+        </button>
+      </div>
+      {optIn ? (
+        <textarea
+          className="field mt-4 min-h-32"
+          aria-label="Delivery address and phone number"
+          placeholder="Full address, postcode and phone number"
+          maxLength={500}
+          value={address}
+          onChange={(e) => {
+            setAddress(e.target.value);
+            clear();
+          }}
+        />
+      ) : (
+        <div className="mt-4 rounded-2xl border-[3px] border-emerald bg-mist p-4">
+          <p className="font-bold text-deep">Organisation address selected</p>
+          <p className="mt-1">
+            We will keep the organisation&apos;s address as your delivery address. Once your gift is received, the
+            organisation will arrange delivery to your address.
+          </p>
+        </div>
+      )}
+      <button className="btn mt-4 w-full" disabled={busy}>
+        {busy ? "Saving…" : optIn ? "Save my address" : "Save preference"}
+      </button>
       <p role="status" className="mt-3 text-center font-bold text-deep empty:hidden">{status}</p>
     </form>
   );
