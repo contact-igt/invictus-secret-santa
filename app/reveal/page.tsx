@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import RevealClient from "@/components/RevealClient";
+import RevealCountdown from "@/components/RevealCountdown";
 import Snow from "@/components/Snow";
 import { isRevealOpenNow, stageView } from "@/lib/game";
 import { getMaster } from "@/lib/organiser";
@@ -22,6 +23,9 @@ export default async function RevealPage() {
         <p className="mt-5 text-lg text-mist">
           {open ? "Join the call to watch along." : "Join us on Google Meet to find out who your Santa is."}
         </p>
+        <div className="mt-4 flex justify-center">
+          <RevealCountdown />
+        </div>
         <Link href="/admin" className="mt-10 inline-block p-3 text-sm text-mist underline underline-offset-4">
           Organiser sign-in
         </Link>

@@ -186,7 +186,9 @@ async function main() {
     check("Santa sees their person's likes", r.json.view.gift.likes.join() === `likes-${mine}-1,likes-${mine}-3`);
     check("likes of nobody else are sent", !mentions(r.text, others(p.name, mine)));
   }
-  check("address refused before the reveal", (await player(a.token, "address", { session: a.session, address: "x" })).status === 403);
+  const savedAddr = await player(a.token, "address", { session: a.session, address: "x" });
+  const clearedAddr = await player(a.token, "address", { session: a.session, address: "" });
+  check("address is optional and can be saved or cleared", savedAddr.status === 200 && savedAddr.json.view.address === "x" && clearedAddr.status === 200 && clearedAddr.json.view.address === "");
   const afterOpen = await call("/api/admin");
   check("admin sees who opened and added likes", afterOpen.json.people.every((p) => p.opened && p.likes));
   check("admin response still has no pairs or likes", adminClean(afterOpen.json) && !afterOpen.text.includes("likes-"));
@@ -617,13 +619,12 @@ async function main() {
     const me = S.get(onStage), santa = S.get(santaOf[onStage]);
     hidden &&= view.turn === t && view.person === me.name && view.santa === null && !JSON.stringify(view).includes(santa.name);
     htmlOk &&= !mentions(await pageText("/reveal", true), others(me.name));
-    addressOk &&= (await player(me.token, "address", { session: me.session, address: `addr-${me.name}` })).status === 403;
+    addressOk &&= (await player(me.token, "address", { session: me.session, address: `addr-${me.name}` })).status === 200;
+    addressOk &&= (await player(santa.token, "view", { session: santa.session })).json.view.gift.address === `addr-${me.name}`;
     await Promise.all([stage("next", { turn: t }), stage("next", { turn: t })]);
     hidden &&= (await call("/api/reveal")).json.turn === t;
     const [r] = await Promise.all([stage("reveal", { turn: t }), stage("reveal", { turn: t })]);
     orderOk &&= r.json.santa === santa.name;
-    addressOk &&= (await player(me.token, "address", { session: me.session, address: `addr-${me.name}` })).status === 200;
-    addressOk &&= (await player(santa.token, "view", { session: santa.session })).json.view.gift.address === `addr-${me.name}`;
     await stage("next", { turn: t });
     await stage("next", { turn: t }); // a late second click
     view = (await stage("reveal", { turn: t })).json; // an old Reveal click must not reveal the next Santa
@@ -632,7 +633,7 @@ async function main() {
   check("Santa hidden until Reveal, no skipping", hidden);
   check("reveal page HTML holds no hidden names", htmlOk);
   check("every Santa matches the chain", orderOk);
-  check("addresses open only after own turn, to own Santa", addressOk);
+  check("addresses open only to own Santa", addressOk);
   check("ends on the last turn", view.turn === NAMES.length - 1 && onStage === a.id);
   let leak = false;
   for (const p of S.values()) {

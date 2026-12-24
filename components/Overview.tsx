@@ -40,6 +40,11 @@ export const likesStatus = (likes: string[]) => {
   return { ok: n > 0, status: n ? `${n} added` : "Not added" };
 };
 
+export const addressStatus = (address: string) => {
+  const ok = Boolean(address.trim());
+  return { ok, status: ok ? "Added" : "Optional" };
+};
+
 function myTasks(task: PlayerView["task"]) {
   // Before 6 PM this never says whether the Santa has picked.
   if (!task) return { ok: false, status: "Opens at 6 PM" };
@@ -92,6 +97,7 @@ export default function Overview({ view }: { view: PlayerView }) {
           rows={[
             { label: "Your tasks", target: "my-tasks", ...myTasks(view.task) },
             { label: "Your likes", target: "my-likes", ...likesStatus(view.likes) },
+            { label: "Your address", target: "my-address", ...addressStatus(view.address) },
           ]}
         />
         {gift && (

@@ -205,8 +205,6 @@ export async function saveLikes(p: Player, input: unknown) {
 }
 
 export async function saveAddress(p: Player, input: unknown) {
-  if (!(await hadTurn(p.game, p.id)))
-    throw new ApiError(403, "You can add an address after your turn at the reveal.");
   const text = typeof input === "string" ? input.trim().slice(0, 500) : "";
   if (text) await redis("HSET", p.key, "address", encrypt(text, Buffer.from(p.box.ownKey, "base64"), `${p.key}:address`));
   else await redis("HDEL", p.key, "address");
@@ -226,7 +224,7 @@ export async function playerView(p: Player) {
   const view = {
     opened: Boolean(record.opened),
     ...readNotes(p.key, record, p.box.ownKey),
-    canAddAddress: await hadTurn(p.game, p.id),
+    canAddAddress: true,
     task: Date.now() >= PICK_UNTIL ? ownTask(p.key, record, p.box.ownKey, decided) : null,
     gift: null as null | { name: string; likes: string[]; address: string; task: SentTask },
   };
@@ -471,10 +469,6 @@ function runningOrder(pairs: Record<string, string>, first: string) {
   const order = [first];
   for (let id = santaOf[first]; id !== first; id = santaOf[id]) order.push(id);
   return order;
-}
-
-async function hadTurn(game: Game, id: string) {
-  return (await getStage(game))?.seen.includes(id) ?? false;
 }
 
 export async function isRevealOpenNow() {

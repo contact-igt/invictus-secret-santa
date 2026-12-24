@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
-import Overview, { likesStatus, needsAnswer, Status } from "./Overview";
+import Overview, { addressStatus, likesStatus, needsAnswer, Status } from "./Overview";
+import RevealCountdown from "./RevealCountdown";
 import { MyTask, SantaTask, TaskRequest } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
 import type { PlayerView } from "@/lib/game";
@@ -77,6 +78,7 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
         <Hero>
           <h1 className="mt-5 text-4xl">Hi {name}</h1>
           <div className="w-full max-w-60"><GiftBox open={false} /></div>
+          <RevealCountdown />
           <PinForm
             key={String(pinSet)}
             token={token}
@@ -124,6 +126,7 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
             </>
           )}
         </div>
+        <RevealCountdown />
       </Hero>
       <Below>
         <Overview view={view} />
@@ -144,7 +147,9 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
             )}
           </div>
           <LikesForm saved={view.likes} save={(likes) => send("likes", { likes })} />
-          {view.canAddAddress && <AddressForm saved={view.address} save={(address) => send("address", { address })} />}
+        </Group>
+        <Group title="Address Section">
+          <AddressForm saved={view.address} save={(address) => send("address", { address })} />
         </Group>
         {gift && (
           <Group title={`Your person: ${gift.name}`}>
@@ -329,13 +334,16 @@ function AddressForm({ saved, save }: { saved: string; save: (address: string) =
   const [address, setAddress] = useState(saved);
   const { submit, busy, status, clear } = useSave(() => save(address));
   return (
-    <form className="card" onSubmit={submit}>
-      <h3 className="text-2xl">Your delivery address</h3>
-      <p className="mt-2">Only needed if your Santa is in another city. Only they can see it.</p>
+    <form id="my-address" className="card scroll-mt-4" onSubmit={submit}>
+      <CardTitle title="Your delivery address" {...addressStatus(saved)} />
+      <p className="mt-2">
+        Optional. If you want to share your delivery address with your Santa, you can add it here. If you prefer not
+        to share your address, that is completely fine—just leave it blank.
+      </p>
       <textarea
         className="field mt-4 min-h-32"
         aria-label="Delivery address and phone number"
-        placeholder="Full address, postcode and phone number"
+        placeholder="Full address, postcode and phone number (optional)"
         maxLength={500}
         value={address}
         onChange={(e) => {
