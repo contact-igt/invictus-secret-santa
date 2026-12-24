@@ -1,0 +1,253 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import GiftBox from "./GiftBox";
+import Hero, { Below } from "./Hero";
+import { api, ApiFailure } from "@/lib/client";
+import type { PlayerView } from "@/lib/game";
+
+type Props = { token: string; name: string; hasPin: boolean; children: ReactNode };
+
+export default function PlayerClient({ token, name, hasPin, children }: Props) {
+  // Kept in memory only, so every new visit asks for the PIN.
+  const [session, setSession] = useState<string | null>(null);
+  const [view, setView] = useState<PlayerView | null>(null);
+  const [pinSet, setPinSet] = useState(hasPin);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState("");
+
+  const send = useCallback(
+    async (action: string, extra: object = {}) => {
+      try {
+        const r = await api<{ view: PlayerView }>("/api/player", { token, session, action, ...extra });
+        setView(r.view);
+        setError("");
+      } catch (e) {
+        if (e instanceof ApiFailure && e.status === 401) {
+          setSession(null);
+          setView(null);
+        }
+        throw e;
+      }
+    },
+    [token, session],
+  );
+
+  // Pick up new likes or an address when the person comes back to the tab.
+  useEffect(() => {
+    if (!session) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") send("view").catch(() => {});
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
+  }, [session, send]);
+
+  async function openBox() {
+    setOpening(true);
+    try {
+      await send("open");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setOpening(false);
+  }
+
+  if (!session || !view)
+    return (
+      <>
+        <Hero>
+          <h1 className="mt-5 text-4xl">Hi {name}</h1>
+          <div className="w-full max-w-60"><GiftBox open={false} /></div>
+          <PinForm
+            key={String(pinSet)}
+            token={token}
+            first={!pinSet}
+            notice={error}
+            onDone={(r) => {
+              window.scrollTo(0, 0);
+              setPinSet(true);
+              setSession(r.session);
+              setView(r.view);
+              setError("");
+            }}
+          />
+        </Hero>
+        <Below>{children}</Below>
+      </>
+    );
+
+  const gift = view.gift;
+  return (
+    <>
+      <Hero>
+        <h1 className="mt-5 text-3xl">{gift ? "Your box is open" : `${name}, your box is ready`}</h1>
+        <div className="mt-2 w-full max-w-80">
+          <GiftBox open={Boolean(gift)} busy={opening}>
+            {gift && (
+              <>
+                <span className="font-bold text-deep">You are gifting</span>
+                <strong className="mt-1 text-3xl font-extrabold leading-tight">{gift.name}</strong>
+              </>
+            )}
+          </GiftBox>
+        </div>
+        <div aria-live="polite" className="mt-4 w-full">
+          {gift ? (
+            <p className="text-lg">Keep this name to yourself until the reveal.</p>
+          ) : (
+            <>
+              <button className="btn w-full max-w-80 text-lg" onClick={openBox} disabled={opening}>
+                {opening ? "Opening…" : "Open my box"}
+              </button>
+              <p className="mt-4">Taking part is optional. If you would rather not, tell the organiser before you open it.</p>
+              {error && <p className="mt-3 font-bold">{error}</p>}
+            </>
+          )}
+        </div>
+      </Hero>
+      <Below>
+        {gift && (
+          <section className="card">
+            <h2 className="text-2xl">What {gift.name} likes</h2>
+            {gift.likes.length ? (
+              <ul className="mt-4 list-disc space-y-2 pl-5 marker:text-emerald">
+                {gift.likes.map((like, i) => <li key={i} className="break-words">{like}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-3">Nothing added yet. Look again after 7 PM on Thursday.</p>
+            )}
+            {gift.address && (
+              <>
+                <h3 className="mt-6 text-lg">Delivery address</h3>
+                <p className="mt-2 whitespace-pre-wrap break-words">{gift.address}</p>
+              </>
+            )}
+          </section>
+        )}
+        <LikesForm saved={view.likes} save={(likes) => send("likes", { likes })} />
+        {view.canAddAddress && <AddressForm saved={view.address} save={(address) => send("address", { address })} />}
+        {children}
+      </Below>
+    </>
+  );
+}
+
+function PinForm({ token, first, notice, onDone }: {
+  token: string;
+  first: boolean;
+  notice: string;
+  onDone: (r: { session: string; view: PlayerView }) => void;
+}) {
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(notice);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (pin.length !== 4) return setError("Enter four digits.");
+    setBusy(true);
+    try {
+      onDone(await api("/api/player", { token, action: first ? "setPin" : "unlock", pin }));
+    } catch (err) {
+      setError((err as Error).message);
+      setPin("");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="mt-3 w-full max-w-80">
+      <label htmlFor="pin" className="text-lg font-bold">{first ? "Choose a 4-digit PIN" : "Enter your PIN"}</label>
+      <p id="pin-help" className="mt-1">
+        {first ? "You will need it each time you come back." : "Forgot it? Ask the organiser to reset your link."}
+      </p>
+      <input
+        id="pin"
+        className="field mt-4 text-center text-3xl font-extrabold tracking-[.5em]"
+        style={first ? undefined : ({ WebkitTextSecurity: "disc" } as React.CSSProperties)}
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength={4}
+        value={pin}
+        onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+        aria-describedby="pin-help pin-error"
+      />
+      <button className="btn mt-3 w-full" disabled={busy}>{busy ? "Checking…" : first ? "Save PIN" : "Continue"}</button>
+      <p id="pin-error" role="alert" className="mt-3 font-bold">{error}</p>
+    </form>
+  );
+}
+
+/** Shared save button with its own progress and result message. */
+function useSave(save: () => Promise<void>) {
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setStatus("");
+    try {
+      await save();
+      setStatus("Saved.");
+    } catch (err) {
+      setStatus((err as Error).message);
+    }
+    setBusy(false);
+  }
+  return { submit, busy, status, clear: () => setStatus("") };
+}
+
+function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) => Promise<void> }) {
+  const [likes, setLikes] = useState([0, 1, 2].map((i) => saved[i] ?? ""));
+  const { submit, busy, status, clear } = useSave(() => save(likes));
+  const hints = ["Filter coffee", "Mystery novels", "Desk plants"];
+  return (
+    <form className="card" onSubmit={submit}>
+      <h2 className="text-2xl">Three things you like</h2>
+      <p className="mt-2">Only your own Santa sees these. Add them by 7 PM on Thursday.</p>
+      <div className="mt-4 space-y-3">
+        {likes.map((like, i) => (
+          <input
+            key={i}
+            className="field"
+            aria-label={`Like ${i + 1}`}
+            placeholder={`For example: ${hints[i]}`}
+            maxLength={120}
+            value={like}
+            onChange={(e) => {
+              setLikes(likes.map((v, j) => (j === i ? e.target.value : v)));
+              clear();
+            }}
+          />
+        ))}
+      </div>
+      <button className="btn mt-4 w-full" disabled={busy}>{busy ? "Saving…" : "Save my likes"}</button>
+      <p role="status" className="mt-3 text-center font-bold text-deep empty:hidden">{status}</p>
+    </form>
+  );
+}
+
+function AddressForm({ saved, save }: { saved: string; save: (address: string) => Promise<void> }) {
+  const [address, setAddress] = useState(saved);
+  const { submit, busy, status, clear } = useSave(() => save(address));
+  return (
+    <form className="card" onSubmit={submit}>
+      <h2 className="text-2xl">Your delivery address</h2>
+      <p className="mt-2">Only needed if your Santa is in another city. Only they can see it.</p>
+      <textarea
+        className="field mt-4 min-h-32"
+        aria-label="Delivery address and phone number"
+        placeholder="Full address, postcode and phone number"
+        maxLength={500}
+        value={address}
+        onChange={(e) => {
+          setAddress(e.target.value);
+          clear();
+        }}
+      />
+      <button className="btn mt-3 w-full" disabled={busy}>{busy ? "Saving…" : "Save my address"}</button>
+      <p role="status" className="mt-3 text-center font-bold text-deep empty:hidden">{status}</p>
+    </form>
+  );
+}

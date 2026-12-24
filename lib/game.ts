@@ -1,0 +1,297 @@
+import "server-only";
+import { drawChain } from "./draw";
+import { ApiError } from "./http";
+import { deleteMatching, hgetall, redis, transaction } from "./redis";
+import { decrypt, encrypt, hashToken, keyFrom, newId, newKey, newToken } from "./secrets";
+
+export type Person = { id: string; name: string };
+type Game = { round: string; people: Person[] };
+/** `seen` lists people whose Santa has been revealed, so player pages never need the pairs. */
+type Stage = { first: string; turn: number; shown: boolean; seen: string[] };
+/** Readable only with the organiser's master key. */
+type Sealed = { pairs: Record<string, string>; keys: Record<string, string>; tokens: Record<string, string> };
+/** Readable only with that person's link. The keys open likes and addresses. */
+type Box = { receiver: string; receiverKey: string; ownKey: string };
+
+const STARTING_LIST = [
+  "Aiswarya", "Anitha", "Anju", "Basheer", "Dharaneesh", "Iyyappan", "Kaushik",
+  "Kiran", "Naveen", "Razin", "Rutuja", "Sushil", "Veeravel",
+];
+
+const K = {
+  people: "iss:people",
+  game: "iss:game",
+  round: (r: string) => `iss:r:${r}`,
+  sealed: (r: string) => `iss:r:${r}:sealed`,
+  tokens: (r: string) => `iss:r:${r}:tokens`,
+  person: (r: string, id: string) => `iss:r:${r}:p:${id}`,
+  open: (r: string) => `iss:r:${r}:open`,
+  stage: (r: string) => `iss:r:${r}:stage`,
+};
+export const pinLimitKey = (round: string, id: string) => `${K.person(round, id)}:pin`;
+
+// ---------- people and draw ----------
+
+export async function getGame(): Promise<Game | null> {
+  const raw = await redis<string | null>("GET", K.game);
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function getPeople(): Promise<Person[]> {
+  const raw = await redis<string | null>("GET", K.people);
+  // Every id is 16 characters, so the size of an encrypted box gives nothing away.
+  return raw ? JSON.parse(raw) : STARTING_LIST.map((name, i) => ({ id: `start-${String(i).padStart(10, "0")}`, name }));
+}
+
+async function editPeople(change: (list: Person[]) => Person[]) {
+  if (await getGame()) throw new ApiError(409, "The draw is locked, so the list cannot change.");
+  await redis("SET", K.people, JSON.stringify(change(await getPeople())));
+}
+
+function cleanName(input: unknown, others: Person[]) {
+  const name = typeof input === "string" ? input.trim().replace(/\s+/g, " ") : "";
+  if (!name || name.length > 40) throw new ApiError(400, "Enter a name of up to 40 characters.");
+  if (others.some((p) => p.name.toLowerCase() === name.toLowerCase()))
+    throw new ApiError(400, `${name} is already on the list.`);
+  return name;
+}
+
+export const addPerson = (name: unknown) =>
+  editPeople((list) => [...list, { id: newId(), name: cleanName(name, list) }]);
+export const renamePerson = (id: unknown, name: unknown) =>
+  editPeople((list) => {
+    const clean = cleanName(name, list.filter((p) => p.id !== id));
+    return list.map((p) => (p.id === id ? { ...p, name: clean } : p));
+  });
+export const removePerson = (id: unknown) => editPeople((list) => list.filter((p) => p.id !== id));
+
+export async function shuffleAndLock(master: Buffer) {
+  const people = await getPeople();
+  if (people.length < 3) throw new ApiError(400, "Add at least three people first.");
+  const round = newId();
+  const ids = people.map((p) => p.id);
+  const each = (make: () => string) => Object.fromEntries(ids.map((id) => [id, make()]));
+  const sealed: Sealed = { pairs: drawChain(ids), keys: each(newKey), tokens: each(newToken) };
+  const writes = [sealWrite(round, sealed, master)];
+  for (const id of ids) writes.push(...boxWrites(round, id, sealed));
+  await transaction(writes);
+  // NX: if two shuffles race, only the first one counts.
+  const won = await redis("SET", K.game, JSON.stringify({ round, people }), "NX");
+  if (!won) {
+    await deleteMatching(`${K.round(round)}:*`);
+    throw new ApiError(409, "The draw is already locked.");
+  }
+}
+
+const sealWrite = (round: string, sealed: Sealed, master: Buffer) =>
+  ["SET", K.sealed(round), encrypt(JSON.stringify(sealed), master, K.sealed(round))];
+
+async function unseal(game: Game, master: Buffer): Promise<Sealed> {
+  const raw = await redis<string>("GET", K.sealed(game.round));
+  return JSON.parse(decrypt(raw, master, K.sealed(game.round)));
+}
+
+function boxWrites(round: string, id: string, { pairs, keys, tokens }: Sealed): string[][] {
+  const key = K.person(round, id);
+  const hash = hashToken(tokens[id]);
+  const box: Box = { receiver: pairs[id], receiverKey: keys[pairs[id]], ownKey: keys[id] };
+  return [
+    ["HSET", K.tokens(round), hash, id],
+    ["HSET", key, "tokenHash", hash, "box", encrypt(JSON.stringify(box), keyFrom(tokens[id], "box"), `${key}:box`)],
+  ];
+}
+
+/** Ends the current round. Every old link, PIN and session stops working at once. */
+export async function cancelRound() {
+  const game = await getGame();
+  if (!game) return;
+  await redis("DEL", K.game);
+  await deleteMatching(`${K.round(game.round)}:*`);
+}
+
+export const deleteEverything = async () => {
+  await redis("DEL", K.game);
+  await deleteMatching("iss:*");
+};
+
+export async function resetLink(master: Buffer, id: unknown) {
+  const game = await requireGame();
+  const person = game.people.find((p) => p.id === id);
+  if (!person) throw new ApiError(404, "That person is not in the draw.");
+  const key = K.person(game.round, person.id);
+  const old = await redis<string>("HGET", key, "tokenHash");
+  const limit = pinLimitKey(game.round, person.id);
+  const sealed = await unseal(game, master);
+  sealed.tokens[person.id] = newToken();
+  await transaction([
+    ["HDEL", K.tokens(game.round), old],
+    ["HDEL", key, "pin"],
+    ["DEL", `${limit}:tries`, `${limit}:lock`],
+    sealWrite(game.round, sealed, master),
+    ...boxWrites(game.round, person.id, sealed),
+  ]);
+}
+
+async function requireGame() {
+  const game = await getGame();
+  if (!game) throw new ApiError(409, "Shuffle the names first.");
+  return game;
+}
+
+/** For the organiser, who also plays: status only, never who drew whom. */
+export async function adminView(master: Buffer) {
+  const game = await getGame();
+  if (!game) return { locked: false as const, people: await getPeople() };
+  const { tokens } = await unseal(game, master);
+  const people = await Promise.all(
+    game.people.map(async ({ id, name }) => {
+      const h = await hgetall(K.person(game.round, id));
+      return {
+        id, name,
+        // Browsers never send the part after "#", so links stay out of the hosting logs.
+        path: `/s#${tokens[id]}`,
+        opened: Boolean(h.opened),
+        likes: Boolean(h.likes),
+      };
+    }),
+  );
+  return { locked: true as const, people, revealOpen: await isRevealOpen(game) };
+}
+export type AdminView = Awaited<ReturnType<typeof adminView>>;
+
+// ---------- players ----------
+
+export async function findPlayer(token: unknown) {
+  if (typeof token !== "string" || !/^[0-9a-f]{48}$/.test(token)) return null;
+  const game = await getGame();
+  if (!game) return null;
+  const tokenHash = hashToken(token);
+  const id = await redis<string | null>("HGET", K.tokens(game.round), tokenHash);
+  const person = game.people.find((p) => p.id === id);
+  if (!person) return null;
+  const key = K.person(game.round, person.id);
+  const record = await hgetall(key);
+  const box: Box = JSON.parse(decrypt(record.box, keyFrom(token, "box"), `${key}:box`));
+  return { game, ...person, token, key, record, box };
+}
+export type Player = NonNullable<Awaited<ReturnType<typeof findPlayer>>>;
+
+/** True only for the first PIN; an existing one is never replaced. */
+export const storeFirstPin = async (p: Player, hash: string) =>
+  (await redis<number>("HSETNX", p.key, "pin", hash)) === 1;
+export const markOpened = (p: Player) => redis("HSETNX", p.key, "opened", Date.now());
+
+export async function saveLikes(p: Player, input: unknown) {
+  const likes = (Array.isArray(input) ? input : [])
+    .slice(0, 3)
+    .map((v) => (typeof v === "string" ? v.trim().slice(0, 120) : ""))
+    .filter(Boolean);
+  if (likes.length) await redis("HSET", p.key, "likes", encrypt(JSON.stringify(likes), Buffer.from(p.box.ownKey, "base64"), `${p.key}:likes`));
+  else await redis("HDEL", p.key, "likes");
+}
+
+export async function saveAddress(p: Player, input: unknown) {
+  if (!(await hadTurn(p.game, p.id)))
+    throw new ApiError(403, "You can add an address after your turn at the reveal.");
+  const text = typeof input === "string" ? input.trim().slice(0, 500) : "";
+  if (text) await redis("HSET", p.key, "address", encrypt(text, Buffer.from(p.box.ownKey, "base64"), `${p.key}:address`));
+  else await redis("HDEL", p.key, "address");
+}
+
+function readNotes(key: string, h: Record<string, string>, secret: string) {
+  const k = Buffer.from(secret, "base64");
+  return {
+    likes: (h.likes ? JSON.parse(decrypt(h.likes, k, `${key}:likes`)) : []) as string[],
+    address: h.address ? decrypt(h.address, k, `${key}:address`) : "",
+  };
+}
+
+/** Everything one player may see. The match is left out until they open their box. */
+export async function playerView(p: Player) {
+  const record = await hgetall(p.key);
+  const view = {
+    opened: Boolean(record.opened),
+    ...readNotes(p.key, record, p.box.ownKey),
+    canAddAddress: await hadTurn(p.game, p.id),
+    gift: null as null | { name: string; likes: string[]; address: string },
+  };
+  if (view.opened) {
+    const receiver = p.game.people.find((x) => x.id === p.box.receiver)!;
+    const key = K.person(p.game.round, receiver.id);
+    view.gift = { name: receiver.name, ...readNotes(key, await hgetall(key), p.box.receiverKey) };
+  }
+  return view;
+}
+export type PlayerView = Awaited<ReturnType<typeof playerView>>;
+
+// ---------- reveal ----------
+
+const isRevealOpen = async (game: Game) => (await redis("GET", K.open(game.round))) === "1";
+export const setRevealOpen = async (open: boolean) =>
+  redis("SET", K.open((await requireGame()).round), open ? "1" : "0");
+
+async function getStage(game: Game): Promise<Stage | null> {
+  const raw = await redis<string | null>("GET", K.stage(game.round));
+  return raw ? JSON.parse(raw) : null;
+}
+
+/** Who is on stage at each turn: the first person, then their Santa, then theirs, and so on. */
+function runningOrder(pairs: Record<string, string>, first: string) {
+  const santaOf = Object.fromEntries(Object.entries(pairs).map(([giver, receiver]) => [receiver, giver]));
+  const order = [first];
+  for (let id = santaOf[first]; id !== first; id = santaOf[id]) order.push(id);
+  return order;
+}
+
+async function hadTurn(game: Game, id: string) {
+  return (await getStage(game))?.seen.includes(id) ?? false;
+}
+
+export async function isRevealOpenNow() {
+  const game = await getGame();
+  return game ? isRevealOpen(game) : false;
+}
+
+/** The stage as the organiser's screen may show it. The Santa's name appears only once revealed. */
+export async function stageView(master: Buffer) {
+  const game = await getGame();
+  if (!game || !(await isRevealOpen(game))) return { status: "closed" as const };
+  const total = game.people.length;
+  const stage = await getStage(game);
+  if (!stage) return { status: "pick" as const, people: game.people };
+  const order = runningOrder((await unseal(game, master)).pairs, stage.first);
+  const name = (i: number) => game.people.find((p) => p.id === order[i % total])!.name;
+  return {
+    status: "stage" as const,
+    turn: stage.turn,
+    total,
+    person: name(stage.turn),
+    santa: stage.shown ? name(stage.turn + 1) : null,
+  };
+}
+export type StageView = Awaited<ReturnType<typeof stageView>>;
+
+/** `turn` is the turn the organiser was looking at, so a double click cannot skip ahead. */
+export async function moveStage(master: Buffer, action: unknown, first: unknown, turn: unknown) {
+  const game = await requireGame();
+  if (!(await isRevealOpen(game))) throw new ApiError(403, "Open the reveal in admin first.");
+  const stage = await getStage(game);
+  const save = (s: Stage) => redis("SET", K.stage(game.round), JSON.stringify(s));
+
+  if (action === "first") {
+    if (stage) return;
+    const person = game.people.find((p) => p.id === first);
+    if (!person) throw new ApiError(400, "Pick someone from the list.");
+    await save({ first: person.id, turn: 0, shown: false, seen: [] });
+  } else if (action === "repick") {
+    if (stage?.turn === 0 && !stage.shown) await redis("DEL", K.stage(game.round));
+  } else if (action === "reveal") {
+    if (stage && stage.turn === turn && !stage.shown) {
+      const order = runningOrder((await unseal(game, master)).pairs, stage.first);
+      await save({ ...stage, shown: true, seen: order.slice(0, stage.turn + 1) });
+    }
+  } else if (action === "next") {
+    if (stage?.shown && stage.turn === turn && stage.turn + 1 < game.people.length)
+      await save({ ...stage, turn: stage.turn + 1, shown: false });
+  } else throw new ApiError(400, "Bad request.");
+}

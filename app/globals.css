@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-manrope), system-ui, sans-serif;
+}
+@theme {
+  /* Only the event palette exists. */
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-emerald: #2ab182;
+  --color-deep: #00543f;
+  --color-ink: #0e0e0e;
+  --color-mist: #ebf8f3;
+  --color-white: #ffffff;
+}
+
+@layer base {
+  html { color-scheme: light; -webkit-text-size-adjust: 100%; }
+  body { @apply min-h-dvh bg-mist font-sans text-ink antialiased; }
+  h1, h2, h3 { @apply font-extrabold tracking-tight text-balance; }
+  button:not(:disabled) { cursor: pointer; }
+  :focus-visible { outline: 3px solid var(--color-emerald); outline-offset: 3px; }
+}
+
+@layer components {
+  .btn, .btn-quiet {
+    @apply inline-flex min-h-12 items-center justify-center rounded-full px-6 text-base font-bold transition-transform active:scale-[.98] disabled:opacity-50;
+  }
+  .btn { @apply bg-emerald text-ink; }
+  .btn-quiet { @apply border-2 border-current; }
+  .card { @apply rounded-3xl bg-white p-5 sm:p-7; }
+  .field { @apply min-h-12 w-full rounded-2xl border-2 border-deep/25 bg-white px-4 py-3 text-base text-ink placeholder:text-ink/50 focus:border-deep; }
+}
+
+/* ---------- snow ---------- */
+.flake {
+  position: absolute;
+  top: -3%;
+  border-radius: 50%;
+  background: var(--color-white);
+  animation: fall linear infinite;
+}
+@keyframes fall {
+  to { transform: translate3d(var(--drift), 110vh, 0); }
+}
+
+/* ---------- gift box ---------- */
+.gift { position: relative; width: 100%; aspect-ratio: 1; }
+.gift svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.gift-lid { transform-box: view-box; transform-origin: 290px 235px; transition: transform .7s cubic-bezier(.3, 1.3, .5, 1), opacity .3s .45s; }
+.gift-card {
+  position: absolute; left: 13%; right: 13%; bottom: 46%; min-height: 42%;
+  display: grid; place-content: center; text-align: center;
+  padding: 1rem 1rem 1.75rem; border-radius: 1.25rem;
+  background: var(--color-white); color: var(--color-ink);
+  opacity: 0; transform: translateY(75%) scale(.6);
+  transition: transform .8s .4s cubic-bezier(.2, 1.2, .4, 1), opacity .25s .4s;
+  overflow-wrap: anywhere;
+}
+.gift[data-open="true"] .gift-lid { transform: translate(40px, -150px) rotate(38deg); opacity: 0; }
+.gift[data-open="true"] .gift-card { opacity: 1; transform: none; }
+.gift[data-busy="true"] { animation: shake .45s ease-in-out infinite; }
+@keyframes shake {
+  25% { transform: rotate(-1.6deg); }
+  75% { transform: rotate(1.6deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flake { display: none; }
+  .gift, .gift * { animation: none !important; transition: none !important; }
+  .btn, .btn-quiet { transition: none; }
+}

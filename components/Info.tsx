@@ -1,0 +1,52 @@
+const TIMELINE = [
+  { day: "Thursday 24 December", items: [["By 5 PM", "Open your box"], ["By 7 PM", "Add your three likes"]] },
+  { day: "Friday 25 December", items: [["By 3 PM", "Have your gift chosen"]] },
+  { day: "Saturday 26 December", items: [["10:30 AM IST", "Reveal on Google Meet"]] },
+];
+
+const RULES = [
+  "You buy for one person only: the name in your box.",
+  "Tell nobody who you drew, and do not share your link or PIN.",
+  "No swaps. If there is a genuine problem, tell the organiser before 6 PM today (Thursday).",
+  "Maximum budget is ₹500. A handmade gift that costs nothing counts just as much.",
+  "Make it personal: something chosen for them, something handmade, or an hour helping them learn something.",
+  "No gift cards, vouchers or cash. Avoid digital gifts. If you do go digital, make it yourself.",
+  "Same office: give it in person. Another city: show a photo at the reveal, then get their address and courier or order it to them.",
+  "Keep it kind and office-friendly. No alcohol, and no jokes about looks, religion or personal life.",
+  "Add a short note with one thing you appreciate about them.",
+  "Taking part is optional. Tell the organiser before you open your box.",
+];
+
+export default function Info() {
+  return (
+    <>
+      <section className="card">
+        <h2 className="text-2xl">Timeline</h2>
+        {TIMELINE.map(({ day, items }) => (
+          <div key={day} className="mt-5">
+            <h3 className="text-base text-deep">{day}</h3>
+            <dl className="mt-2 divide-y divide-deep/15">
+              {items.map(([time, what]) => (
+                <div key={time} className="grid grid-cols-[7rem_1fr] py-2.5">
+                  <dt className="font-bold">{time}</dt>
+                  <dd>{what}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+      </section>
+      <section className="card">
+        <h2 className="text-2xl">Rules</h2>
+        <ol className="mt-4 space-y-3.5">
+          {RULES.map((rule, i) => (
+            <li key={rule} className="grid grid-cols-[2rem_1fr] leading-relaxed">
+              <span className="font-extrabold text-deep">{i + 1}</span>
+              {rule}
+            </li>
+          ))}
+        </ol>
+      </section>
+    </>
+  );
+}
