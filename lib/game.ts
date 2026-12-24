@@ -4,7 +4,7 @@ import { drawChain } from "./draw";
 import { ApiError } from "./http";
 import { deleteMatching, hgetall, redis, transaction } from "./redis";
 import { decrypt, encrypt, hashToken, keyFrom, newId, newKey, newToken } from "./secrets";
-import { PICK_UNTIL, TASKS } from "./tasks";
+import { PICK_UNTIL, TASKS, type Kind } from "./tasks";
 
 export type Person = { id: string; name: string };
 type Game = { round: string; people: Person[] };
@@ -238,56 +238,106 @@ export type PlayerView = Awaited<ReturnType<typeof playerView>>;
 
 // ---------- tasks ----------
 
-/** What the Santa sent. It never reflects what the person did with it. */
-type SentTask = { id: string | null; locked: boolean; auto: boolean };
-/** `t` task, `s` skipped, `d` done. Always the same length once encrypted. */
-type Reply = { t: string; s: 0 | 1; d: 0 | 1 };
+/** One Quick and one Creative task. The person does whichever they like. */
+type Pair = { quick: string; creative: string };
+/** Written by the Santa, one per kind. `met` counts the requests already answered, as two digits. */
+type Swap = { id: string; met: string };
+/** Written by the person, and never shown to the Santa. */
+type Answer = { s: 0 | 1; d: 0 | 1 };
 
-function checkTask(id: unknown) {
-  const task = TASKS.find((t) => t.id === id);
-  if (!task) throw new ApiError(400, "Pick a task from the list.");
-  return task.id;
+function checkTask(id: unknown, kind?: Kind) {
+  const task = TASKS.find((t) => t.id === id && (!kind || t.kind === kind));
+  if (!task) throw new ApiError(400, kind ? "Pick one Quick task and one Creative task." : "Pick a task from the list.");
+  return task;
 }
 
-/** A random Quick task fixed by the person's secret key, so nothing has to run at 6 PM. */
-function autoTask(secret: string) {
-  const quick = TASKS.filter((t) => t.kind === "quick");
-  const n = createHmac("sha256", Buffer.from(secret, "base64")).update("auto-task").digest().readUIntBE(0, 6);
-  return quick[n % quick.length].id;
+/** Random tasks fixed by the person's secret key, so nothing has to run at 6 PM. */
+function autoPair(secret: string): Pair {
+  const pick = (kind: Kind) => {
+    const list = TASKS.filter((t) => t.kind === kind);
+    const n = createHmac("sha256", Buffer.from(secret, "base64")).update(`auto-${kind}`).digest().readUIntBE(0, 6);
+    return list[n % list.length].id;
+  };
+  return { quick: pick("quick"), creative: pick("creative") };
 }
 
-function sentTask(key: string, h: Record<string, string>, secret: string): SentTask {
+/** Both sides of the exchange. The person and the Santa write separate fields, so neither overwrites the other. */
+function readTasks(key: string, h: Record<string, string>, secret: string) {
+  const read = <T>(field: string): T | null =>
+    h[field] ? JSON.parse(decrypt(h[field], Buffer.from(secret, "base64"), `${key}:${field}`)) : null;
   const locked = Date.now() >= PICK_UNTIL;
-  const pick = h.pick ? decrypt(h.pick, Buffer.from(secret, "base64"), `${key}:pick`) : null;
-  return { id: pick ?? (locked ? autoTask(secret) : null), locked, auto: locked && !pick };
-}
-
-function ownTask(key: string, h: Record<string, string>, secret: string) {
-  const reply: Reply | null = h.reply ? JSON.parse(decrypt(h.reply, Buffer.from(secret, "base64"), `${key}:reply`)) : null;
+  const picked = read<Pair>("pair");
+  const first: { quick: string | null; creative: string | null } =
+    picked ?? (locked ? autoPair(secret) : { quick: null, creative: null });
+  const one = (kind: Kind) => {
+    const swap = read<Swap>(`swap-${kind}`);
+    const met = swap?.met ?? "00";
+    return { id: swap?.id ?? first[kind], met, ask: read<string>(`ask-${kind}`) ?? "00", swapped: Boolean(swap) };
+  };
+  const quick = one("quick"), creative = one("creative");
   return {
-    id: reply?.t ?? sentTask(key, h, secret).id!,
-    skipped: reply?.s === 1,
-    done: reply?.d === 1,
+    locked, quick, creative,
+    auto: locked && !picked && !quick.swapped && !creative.swapped,
+    asked: { quick: quick.ask > quick.met, creative: creative.ask > creative.met },
+    answer: read<Answer>("answer"),
   };
 }
+const writeField = (key: string, field: string, secret: string, value: unknown) =>
+  redis("HSET", key, field, encrypt(JSON.stringify(value), Buffer.from(secret, "base64"), `${key}:${field}`));
 
-export async function pickTask(p: Player, input: unknown) {
-  const id = checkTask(input);
-  if (!p.record.opened) throw new ApiError(403, "Open your box first.");
-  if (Date.now() >= PICK_UNTIL) throw new ApiError(403, "Picking closed at 6 PM, so this task cannot change now.");
-  const key = K.person(p.game.round, p.box.receiver);
-  await redis("HSET", key, "pick", encrypt(id, Buffer.from(p.box.receiverKey, "base64"), `${key}:pick`));
+/** What the Santa may see: the tasks and any request, but never a skip or a done. */
+function sentTask(key: string, h: Record<string, string>, secret: string) {
+  const { quick, creative, locked, auto, asked } = readTasks(key, h, secret);
+  return { quick: quick.id, creative: creative.id, locked, auto, asked };
+}
+type SentTask = ReturnType<typeof sentTask>;
+
+function ownTask(key: string, h: Record<string, string>, secret: string) {
+  const { asked, answer, ...tasks } = readTasks(key, h, secret);
+  const one = (kind: Kind) => ({
+    id: tasks[kind].id!,
+    state: asked[kind] ? ("asked" as const) : tasks[kind].swapped ? ("new" as const) : ("sent" as const),
+  });
+  return { quick: one("quick"), creative: one("creative"), skipped: answer?.s === 1, done: answer?.d === 1 };
 }
 
-/** Changing, skipping or finishing your own task. */
-export async function answerTask(p: Player, change: { swap: unknown } | { skip: true } | { done: boolean }) {
+const receiverKey = (p: Player) => K.person(p.game.round, p.box.receiver);
+
+/** The Santa's own choice, before 6 PM. */
+export async function pickTasks(p: Player, quick: unknown, creative: unknown) {
+  const pair: Pair = { quick: checkTask(quick, "quick").id, creative: checkTask(creative, "creative").id };
+  if (!p.record.opened) throw new ApiError(403, "Open your box first.");
+  if (Date.now() >= PICK_UNTIL) throw new ApiError(403, "Picking closed at 6 PM, so these tasks cannot change now.");
+  await writeField(receiverKey(p), "pair", p.box.receiverKey, pair);
+}
+
+/** The person asks their Santa for a different task. */
+export async function askTask(p: Player, input: unknown) {
+  if (input !== "quick" && input !== "creative") throw new ApiError(400, "Bad request.");
   if (Date.now() < PICK_UNTIL) throw new ApiError(403, "Tasks open at 6 PM.");
-  const now = ownTask(p.key, p.record, p.box.ownKey);
-  const reply: Reply =
-    "swap" in change ? { t: checkTask(change.swap), s: 0, d: 0 }
-    : "skip" in change ? { t: now.id, s: 1, d: 0 }
-    : { t: now.id, s: 0, d: change.done ? 1 : 0 };
-  await redis("HSET", p.key, "reply", encrypt(JSON.stringify(reply), Buffer.from(p.box.ownKey, "base64"), `${p.key}:reply`));
+  const now = readTasks(p.key, p.record, p.box.ownKey);
+  if (now.asked[input]) return;
+  const { met } = now[input];
+  if (met === "99") throw new ApiError(400, "You have asked too many times.");
+  await writeField(p.key, `ask-${input}`, p.box.ownKey, String(Number(met) + 1).padStart(2, "0"));
+}
+
+/** The Santa answers a request. Works only while there is one. */
+export async function replaceTask(p: Player, input: unknown) {
+  const task = checkTask(input);
+  const key = receiverKey(p);
+  const now = readTasks(key, await hgetall(key), p.box.receiverKey);
+  if (!p.record.opened || !now.locked || !now.asked[task.kind])
+    throw new ApiError(403, "They have not asked for a different one.");
+  const { id, ask } = now[task.kind];
+  if (id === task.id) throw new ApiError(400, "They already have that one. Pick another.");
+  await writeField(key, `swap-${task.kind}`, p.box.receiverKey, { id: task.id, met: ask } satisfies Swap);
+}
+
+export async function answerTask(p: Player, change: { skip: true } | { done: boolean }) {
+  if (Date.now() < PICK_UNTIL) throw new ApiError(403, "Tasks open at 6 PM.");
+  const answer: Answer = "skip" in change ? { s: 1, d: 0 } : { s: 0, d: change.done ? 1 : 0 };
+  await writeField(p.key, "answer", p.box.ownKey, answer);
 }
 
 // ---------- reveal ----------

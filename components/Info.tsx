@@ -1,8 +1,8 @@
 import { NO_AI } from "@/lib/tasks";
 
 const TIMELINE = [
-  { day: "Thursday 24 December", items: [["By 5 PM", "Open your box"], ["By 6 PM", "Pick a task for your person"], ["From 6 PM", "See the task your Santa sent you"], ["By 7 PM", "Add your three likes"]] },
-  { day: "Friday 25 December", items: [["By 1 PM", "Finish your task"], ["By 3 PM", "Have your gift chosen"]] },
+  { day: "Thursday 24 December", items: [["By 5 PM", "Open your box"], ["By 6 PM", "Pick two tasks for your person"], ["From 6 PM", "See the tasks your Santa sent you"], ["By 7 PM", "Add your three likes"]] },
+  { day: "Friday 25 December", items: [["By 1 PM", "Finish one task and post it on Discord"], ["By 3 PM", "Have your gift chosen"]] },
   { day: "Saturday 26 December", items: [["10:30 AM IST", "Reveal on Google Meet"]] },
 ];
 
@@ -17,7 +17,8 @@ const RULES = [
   "Keep it kind and office-friendly. No alcohol, and no jokes about looks, religion or personal life.",
   "Add a short note with one thing you appreciate about them.",
   "Taking part is optional. Tell the organiser before you open your box.",
-  "Tasks are optional. You can change or skip yours privately.",
+  "Tasks are optional. You can ask your Santa for a different one, or skip privately.",
+  "Santas send two tasks, one Quick and one Creative. Do whichever you like. One is enough.",
 ];
 
 export default function Info() {

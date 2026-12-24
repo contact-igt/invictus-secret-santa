@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
-import { MyTask, SantaTask } from "./Tasks";
+import { MyTask, SantaTask, TaskRequest } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
 import type { PlayerView } from "@/lib/game";
 
@@ -47,6 +47,16 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
       clearInterval(timer);
     };
   }, [session, send]);
+
+  const wants = view?.gift?.task.asked;
+  const asked = Boolean(wants?.quick || wants?.creative);
+  // Shows in the browser tab too, for a Santa who has the page open in the background.
+  useEffect(() => {
+    if (!asked) return;
+    const title = document.title;
+    document.title = `(1) New request · ${title}`;
+    return () => { document.title = title; };
+  }, [asked]);
 
   async function openBox() {
     setOpening(true);
@@ -112,16 +122,19 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
         </div>
       </Hero>
       <Below>
+        {asked && gift && (
+          <TaskRequest name={gift.name} sent={gift.task} replace={(task) => send("replaceTask", { task })} />
+        )}
         {view.task && (
           <MyTask
             task={view.task}
-            swap={(task) => send("swapTask", { task })}
+            ask={(kind) => send("askTask", { kind })}
             skip={() => send("skipTask")}
             done={(done) => send("doneTask", { done })}
           />
         )}
-        {gift && (
-          <SantaTask name={gift.name} sent={gift.task} pick={(task) => send("pickTask", { task })} />
+        {gift && !asked && (
+          <SantaTask name={gift.name} sent={gift.task} likes={gift.likes} pick={(quick, creative) => send("pickTasks", { quick, creative })} />
         )}
         {gift && (
           <section className="card">
@@ -214,10 +227,16 @@ function useSave(save: () => Promise<void>) {
   return { submit, busy, status, clear: () => setStatus("") };
 }
 
+const IDEAS = [
+  "Coffee", "Tea", "Chocolate", "Books", "Plants", "Stationery",
+  "Music", "Cricket", "Puzzles", "Board games", "Baking", "Desk toys",
+];
+
 function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) => Promise<void> }) {
   const [likes, setLikes] = useState([0, 1, 2].map((i) => saved[i] ?? ""));
   const { submit, busy, status, clear } = useSave(() => save(likes));
   const hints = ["Filter coffee", "Mystery novels", "Desk plants"];
+  const free = likes.findIndex((v) => !v.trim());
   return (
     <form className="card" onSubmit={submit}>
       <h2 className="text-2xl">Three things you like</h2>
@@ -238,7 +257,28 @@ function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) =
           />
         ))}
       </div>
-      <button className="btn mt-4 w-full" disabled={busy}>{busy ? "Saving…" : "Save my likes"}</button>
+      <p className="mt-4 font-bold">Need an idea? Tap to add</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {IDEAS.map((idea) => {
+          const used = likes.includes(idea);
+          return (
+            <button
+              key={idea}
+              type="button"
+              aria-pressed={used}
+              disabled={!used && free < 0}
+              onClick={() => {
+                setLikes(likes.map((v, j) => (used ? (v === idea ? "" : v) : j === free ? idea : v)));
+                clear();
+              }}
+              className={`min-h-11 rounded-full border-2 px-4 font-bold disabled:opacity-40 ${used ? "border-deep bg-deep text-white" : "border-deep/25 text-deep"}`}
+            >
+              {idea}
+            </button>
+          );
+        })}
+      </div>
+      <button className="btn mt-5 w-full" disabled={busy}>{busy ? "Saving…" : "Save my likes"}</button>
       <p role="status" className="mt-3 text-center font-bold text-deep empty:hidden">{status}</p>
     </form>
   );

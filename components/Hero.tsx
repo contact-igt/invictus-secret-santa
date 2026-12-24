@@ -13,5 +13,5 @@ export default function Hero({ children }: { children: ReactNode }) {
   );
 }
 export const Below = ({ children }: { children: ReactNode }) => (
-  <main className="mx-auto max-w-xl space-y-4 px-4 py-6 sm:py-10">{children}</main>
+  <main className="mx-auto max-w-xl space-y-4 px-4 pt-6 pb-24 sm:pt-10">{children}</main>
 );

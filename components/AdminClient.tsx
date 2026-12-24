@@ -15,7 +15,7 @@ const inviteLink = (path: string) => window.location.origin + path;
 const inviteMessage = (p: LockedPerson) =>
   `Hi ${p.name}! 💚 You're in the Invictus Secret Santa.
 
-Open your box by Thursday 5 PM, pick a task for your person by 6 PM, and add three things you like by 7 PM:
+Open your box by Thursday 5 PM, pick two tasks for your person by 6 PM, and add three things you like by 7 PM:
 ${inviteLink(p.path)}
 
 You'll choose a 4-digit PIN. Keep the link and PIN to yourself.

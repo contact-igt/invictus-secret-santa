@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Manrope } from "next/font/google";
+import Music from "@/components/Music";
 import "./globals.css";
 
 const manrope = Manrope({ variable: "--font-manrope", subsets: ["latin"] });
@@ -22,7 +23,7 @@ export const viewport: Viewport = { themeColor: "#00543F" };
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en-IN" className={manrope.variable}>
-      <body>{children}</body>
+      <body>{children}<Music /></body>
     </html>
   );
 }
