@@ -76,8 +76,8 @@ function TaskCards({ kind, current, hide, disabled, onPick }: {
 }
 
 /** For the Santa: one Quick and one Creative task for the person they drew. */
-export function SantaTask({ name, likes, sent, pick }: {
-  name: string; likes: string[]; sent: Sent; pick: (quick: string, creative: string) => Promise<void>;
+export function SantaTask({ name, sent, pick }: {
+  name: string; sent: Sent; pick: (quick: string, creative: string) => Promise<void>;
 }) {
   const [choice, setChoice] = useState({ quick: sent.quick, creative: sent.creative });
   const [kind, setKind] = useState<Kind>("quick");
@@ -106,7 +106,7 @@ export function SantaTask({ name, likes, sent, pick }: {
 
   return (
     <section ref={top} className="card scroll-mt-4">
-      <h2 className="text-2xl">{picking ? `Pick two tasks for ${name}` : `The tasks for ${name}`}</h2>
+      <h3 className="text-2xl">{picking ? `Pick two tasks for ${name}` : `The tasks for ${name}`}</h3>
       <p className="mt-2 mb-4">
         {picking
           ? "Choose one Quick and one Creative. They do whichever they like, from 6 PM on Thursday, and are not told who sent them. If you do not pick, one of each is chosen at random."
@@ -116,7 +116,6 @@ export function SantaTask({ name, likes, sent, pick }: {
               : `These are the tasks they have. If ${name} asks for a different one, it shows here.`
             : "Saved. You can change them until 6 PM on Thursday."}
       </p>
-      {picking && likes.length > 0 && <p className="mb-4"><b>{name} likes:</b> {likes.join(", ")}</p>}
       <Comfort />
 
       {picking ? (
@@ -202,7 +201,7 @@ export function TaskRequest({ name, sent, replace }: { name: string; sent: Sent;
     <section ref={top} className="card scroll-mt-4 border-4 border-emerald">
       <div role="status" className="rounded-2xl bg-deep p-4 text-white">
         <p className="font-bold">New request</p>
-        <h2 className="mt-1 text-2xl">{name} would like a different {label} task</h2>
+        <h3 className="mt-1 text-2xl">{name} would like a different {label} task</h3>
         {sent.asked.quick && sent.asked.creative && <p className="mt-2">They would like a different Creative task too. That one is next.</p>}
       </div>
       <p className="mt-4 mb-4">Pick another one for them. They are not told who you are.</p>
@@ -252,9 +251,9 @@ export function MyTask({ task, ask, skip, done }: {
   const { busy, error, run } = useRun();
   return (
     <section className="card" aria-live="polite">
-      <h2 className="text-2xl">
+      <h3 className="text-2xl">
         {task.skipped ? "Tasks skipped" : task.done ? "Task done. Thank you!" : "Your Santa has a task for you"}
-      </h2>
+      </h3>
 
       {task.skipped ? (
         <div className="mt-3 space-y-3">

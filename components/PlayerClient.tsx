@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
+import Overview, { likesStatus, Status } from "./Overview";
 import { MyTask, SantaTask, TaskRequest } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
 import type { PlayerView } from "@/lib/game";
@@ -122,43 +123,74 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
         </div>
       </Hero>
       <Below>
-        {asked && gift && (
-          <TaskRequest name={gift.name} sent={gift.task} replace={(task) => send("replaceTask", { task })} />
-        )}
-        {view.task && (
-          <MyTask
-            task={view.task}
-            ask={(kind) => send("askTask", { kind })}
-            skip={() => send("skipTask")}
-            done={(done) => send("doneTask", { done })}
-          />
-        )}
-        {gift && !asked && (
-          <SantaTask name={gift.name} sent={gift.task} likes={gift.likes} pick={(quick, creative) => send("pickTasks", { quick, creative })} />
-        )}
-        {gift && (
-          <section className="card">
-            <h2 className="text-2xl">What {gift.name} likes</h2>
-            {gift.likes.length ? (
-              <ul className="mt-4 list-disc space-y-2 pl-5 marker:text-emerald">
-                {gift.likes.map((like, i) => <li key={i} className="break-words">{like}</li>)}
-              </ul>
+        <Overview view={view} />
+        <Group title="You">
+          <div id="my-tasks" className="scroll-mt-4">
+            {view.task ? (
+              <MyTask
+                task={view.task}
+                ask={(kind) => send("askTask", { kind })}
+                skip={() => send("skipTask")}
+                done={(done) => send("doneTask", { done })}
+              />
             ) : (
-              <p className="mt-3">Nothing added yet. Look again after 7 PM on Thursday.</p>
+              <section className="card">
+                <h3 className="text-2xl">Your tasks</h3>
+                <p className="mt-2">The tasks from your Santa appear here at 6 PM on Thursday.</p>
+              </section>
             )}
-            {gift.address && (
-              <>
-                <h3 className="mt-6 text-lg">Delivery address</h3>
-                <p className="mt-2 whitespace-pre-wrap break-words">{gift.address}</p>
-              </>
-            )}
-          </section>
+          </div>
+          <LikesForm saved={view.likes} save={(likes) => send("likes", { likes })} />
+          {view.canAddAddress && <AddressForm saved={view.address} save={(address) => send("address", { address })} />}
+        </Group>
+        {gift && (
+          <Group title={`Your person: ${gift.name}`}>
+            <section id="their-likes" className="card scroll-mt-4">
+              <CardTitle title={`What ${gift.name} likes`} {...likesStatus(gift.likes)} />
+              {gift.likes.length ? (
+                <ul className="mt-4 list-disc space-y-2 pl-5 marker:text-emerald">
+                  {gift.likes.map((like, i) => <li key={i} className="break-words">{like}</li>)}
+                </ul>
+              ) : (
+                <p className="mt-3">{gift.name} has not added any likes yet. They show here as soon as they do.</p>
+              )}
+              {gift.address && (
+                <>
+                  <h4 className="mt-6 text-lg font-extrabold">Delivery address</h4>
+                  <p className="mt-2 whitespace-pre-wrap break-words">{gift.address}</p>
+                </>
+              )}
+            </section>
+            <div id="their-tasks" className="scroll-mt-4">
+              {asked ? (
+                <TaskRequest name={gift.name} sent={gift.task} replace={(task) => send("replaceTask", { task })} />
+              ) : (
+                <SantaTask name={gift.name} sent={gift.task} pick={(quick, creative) => send("pickTasks", { quick, creative })} />
+              )}
+            </div>
+          </Group>
         )}
-        <LikesForm saved={view.likes} save={(likes) => send("likes", { likes })} />
-        {view.canAddAddress && <AddressForm saved={view.address} save={(address) => send("address", { address })} />}
         {children}
       </Below>
     </>
+  );
+}
+
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-4 pt-6">
+      <h2 className="border-b-4 border-emerald pb-2 text-3xl break-words text-deep">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+function CardTitle({ title, ok, status }: { title: string; ok: boolean; status: string }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="min-w-0 text-2xl break-words">{title}</h3>
+      <Status ok={ok}>{status}</Status>
+    </div>
   );
 }
 
@@ -238,9 +270,9 @@ function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) =
   const hints = ["Filter coffee", "Mystery novels", "Desk plants"];
   const free = likes.findIndex((v) => !v.trim());
   return (
-    <form className="card" onSubmit={submit}>
-      <h2 className="text-2xl">Three things you like</h2>
-      <p className="mt-2">Only your own Santa sees these. Add them by 7 PM on Thursday.</p>
+    <form id="my-likes" className="card scroll-mt-4" onSubmit={submit}>
+      <CardTitle title="Your likes" {...likesStatus(saved)} />
+      <p className="mt-2">Three things you like. Only your own Santa sees them. Add them by 7 PM on Thursday.</p>
       <div className="mt-4 space-y-3">
         {likes.map((like, i) => (
           <input
@@ -289,7 +321,7 @@ function AddressForm({ saved, save }: { saved: string; save: (address: string) =
   const { submit, busy, status, clear } = useSave(() => save(address));
   return (
     <form className="card" onSubmit={submit}>
-      <h2 className="text-2xl">Your delivery address</h2>
+      <h3 className="text-2xl">Your delivery address</h3>
       <p className="mt-2">Only needed if your Santa is in another city. Only they can see it.</p>
       <textarea
         className="field mt-4 min-h-32"
