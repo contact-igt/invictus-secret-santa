@@ -1,5 +1,5 @@
 import {
-  findPlayer, markOpened, pinLimitKey, playerView, saveAddress, saveLikes, storeFirstPin,
+  answerTask, findPlayer, markOpened, pickTask, pinLimitKey, playerView, saveAddress, saveLikes, storeFirstPin,
 } from "@/lib/game";
 import { ApiError, readBody, respond } from "@/lib/http";
 import { clearTries, takeTry } from "@/lib/limit";
@@ -45,6 +45,10 @@ export const POST = (req: Request) =>
       case "view": break;
       case "open": await markOpened(player); break;
       case "likes": await saveLikes(player, b.likes); break;
+      case "pickTask": await pickTask(player, b.task); break;
+      case "swapTask": await answerTask(player, { swap: b.task }); break;
+      case "skipTask": await answerTask(player, { skip: true }); break;
+      case "doneTask": await answerTask(player, { done: b.done === true }); break;
       case "address": await saveAddress(player, b.address); break;
       default: throw new ApiError(400, "Bad request.");
     }

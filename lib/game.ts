@@ -1,8 +1,10 @@
 import "server-only";
+import { createHmac } from "node:crypto";
 import { drawChain } from "./draw";
 import { ApiError } from "./http";
 import { deleteMatching, hgetall, redis, transaction } from "./redis";
 import { decrypt, encrypt, hashToken, keyFrom, newId, newKey, newToken } from "./secrets";
+import { PICK_UNTIL, TASKS } from "./tasks";
 
 export type Person = { id: string; name: string };
 type Game = { round: string; people: Person[] };
@@ -142,10 +144,14 @@ async function requireGame() {
 export async function adminView(master: Buffer) {
   const game = await getGame();
   if (!game) return { locked: false as const, people: await getPeople() };
-  const { tokens } = await unseal(game, master);
+  const { tokens, keys } = await unseal(game, master);
+  let tasksDone = 0;
   const people = await Promise.all(
     game.people.map(async ({ id, name }) => {
-      const h = await hgetall(K.person(game.round, id));
+      const key = K.person(game.round, id);
+      const h = await hgetall(key);
+      // Only the total leaves this function. Who is done, changed or skipped does not.
+      if (Date.now() >= PICK_UNTIL && ownTask(key, h, keys[id]).done) tasksDone++;
       return {
         id, name,
         // Browsers never send the part after "#", so links stay out of the hosting logs.
@@ -155,7 +161,7 @@ export async function adminView(master: Buffer) {
       };
     }),
   );
-  return { locked: true as const, people, revealOpen: await isRevealOpen(game) };
+  return { locked: true as const, people, tasksDone, revealOpen: await isRevealOpen(game) };
 }
 export type AdminView = Awaited<ReturnType<typeof adminView>>;
 
@@ -213,16 +219,76 @@ export async function playerView(p: Player) {
     opened: Boolean(record.opened),
     ...readNotes(p.key, record, p.box.ownKey),
     canAddAddress: await hadTurn(p.game, p.id),
-    gift: null as null | { name: string; likes: string[]; address: string },
+    task: Date.now() >= PICK_UNTIL ? ownTask(p.key, record, p.box.ownKey) : null,
+    gift: null as null | { name: string; likes: string[]; address: string; task: SentTask },
   };
   if (view.opened) {
     const receiver = p.game.people.find((x) => x.id === p.box.receiver)!;
     const key = K.person(p.game.round, receiver.id);
-    view.gift = { name: receiver.name, ...readNotes(key, await hgetall(key), p.box.receiverKey) };
+    const h = await hgetall(key);
+    view.gift = {
+      name: receiver.name,
+      ...readNotes(key, h, p.box.receiverKey),
+      task: sentTask(key, h, p.box.receiverKey),
+    };
   }
   return view;
 }
 export type PlayerView = Awaited<ReturnType<typeof playerView>>;
+
+// ---------- tasks ----------
+
+/** What the Santa sent. It never reflects what the person did with it. */
+type SentTask = { id: string | null; locked: boolean; auto: boolean };
+/** `t` task, `s` skipped, `d` done. Always the same length once encrypted. */
+type Reply = { t: string; s: 0 | 1; d: 0 | 1 };
+
+function checkTask(id: unknown) {
+  const task = TASKS.find((t) => t.id === id);
+  if (!task) throw new ApiError(400, "Pick a task from the list.");
+  return task.id;
+}
+
+/** A random Quick task fixed by the person's secret key, so nothing has to run at 6 PM. */
+function autoTask(secret: string) {
+  const quick = TASKS.filter((t) => t.kind === "quick");
+  const n = createHmac("sha256", Buffer.from(secret, "base64")).update("auto-task").digest().readUIntBE(0, 6);
+  return quick[n % quick.length].id;
+}
+
+function sentTask(key: string, h: Record<string, string>, secret: string): SentTask {
+  const locked = Date.now() >= PICK_UNTIL;
+  const pick = h.pick ? decrypt(h.pick, Buffer.from(secret, "base64"), `${key}:pick`) : null;
+  return { id: pick ?? (locked ? autoTask(secret) : null), locked, auto: locked && !pick };
+}
+
+function ownTask(key: string, h: Record<string, string>, secret: string) {
+  const reply: Reply | null = h.reply ? JSON.parse(decrypt(h.reply, Buffer.from(secret, "base64"), `${key}:reply`)) : null;
+  return {
+    id: reply?.t ?? sentTask(key, h, secret).id!,
+    skipped: reply?.s === 1,
+    done: reply?.d === 1,
+  };
+}
+
+export async function pickTask(p: Player, input: unknown) {
+  const id = checkTask(input);
+  if (!p.record.opened) throw new ApiError(403, "Open your box first.");
+  if (Date.now() >= PICK_UNTIL) throw new ApiError(403, "Picking closed at 6 PM, so this task cannot change now.");
+  const key = K.person(p.game.round, p.box.receiver);
+  await redis("HSET", key, "pick", encrypt(id, Buffer.from(p.box.receiverKey, "base64"), `${key}:pick`));
+}
+
+/** Changing, skipping or finishing your own task. */
+export async function answerTask(p: Player, change: { swap: unknown } | { skip: true } | { done: boolean }) {
+  if (Date.now() < PICK_UNTIL) throw new ApiError(403, "Tasks open at 6 PM.");
+  const now = ownTask(p.key, p.record, p.box.ownKey);
+  const reply: Reply =
+    "swap" in change ? { t: checkTask(change.swap), s: 0, d: 0 }
+    : "skip" in change ? { t: now.id, s: 1, d: 0 }
+    : { t: now.id, s: 0, d: change.done ? 1 : 0 };
+  await redis("HSET", p.key, "reply", encrypt(JSON.stringify(reply), Buffer.from(p.box.ownKey, "base64"), `${p.key}:reply`));
+}
 
 // ---------- reveal ----------
 

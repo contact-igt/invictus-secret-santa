@@ -15,7 +15,7 @@ const inviteLink = (path: string) => window.location.origin + path;
 const inviteMessage = (p: LockedPerson) =>
   `Hi ${p.name}! 💚 You're in the Invictus Secret Santa.
 
-Open your box by Thursday 5 PM, then add three things you like by 7 PM:
+Open your box by Thursday 5 PM, pick a task for your person by 6 PM, and add three things you like by 7 PM:
 ${inviteLink(p.path)}
 
 You'll choose a 4-digit PIN. Keep the link and PIN to yourself.
@@ -230,6 +230,11 @@ function Locked({ view, act, busy, say }: {
           <p className="mt-1 text-lg font-semibold text-deep">
             {opened} of {total} opened, {liked} of {total} added likes
           </p>
+          {view.tasksDone > 0 && (
+            <p className="text-lg font-semibold text-deep">
+              {view.tasksDone} {view.tasksDone === 1 ? "task" : "tasks"} done
+            </p>
+          )}
           <p className="mt-2 text-sm">
             You are playing too, so the pairs stay hidden from you. Send each person only their own link, and reset a
             link only when that person asks you to.
@@ -260,7 +265,7 @@ function Locked({ view, act, busy, say }: {
 
       <TypedConfirm
         title="Reshuffle everything"
-        detail="Makes new pairs and new links. Every old link and PIN stops working, and everyone's likes are cleared."
+        detail="Makes new pairs and new links. Every old link and PIN stops working, and everyone's likes and tasks are cleared."
         word="RESHUFFLE"
         button={editFirst ? "Cancel the draw and edit the list" : "Reshuffle everything"}
         busy={busy}

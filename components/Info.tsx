@@ -1,6 +1,8 @@
+import { NO_AI } from "@/lib/tasks";
+
 const TIMELINE = [
-  { day: "Thursday 24 December", items: [["By 5 PM", "Open your box"], ["By 7 PM", "Add your three likes"]] },
-  { day: "Friday 25 December", items: [["By 3 PM", "Have your gift chosen"]] },
+  { day: "Thursday 24 December", items: [["By 5 PM", "Open your box"], ["By 6 PM", "Pick a task for your person"], ["From 6 PM", "See the task your Santa sent you"], ["By 7 PM", "Add your three likes"]] },
+  { day: "Friday 25 December", items: [["By 1 PM", "Finish your task"], ["By 3 PM", "Have your gift chosen"]] },
   { day: "Saturday 26 December", items: [["10:30 AM IST", "Reveal on Google Meet"]] },
 ];
 
@@ -15,6 +17,7 @@ const RULES = [
   "Keep it kind and office-friendly. No alcohol, and no jokes about looks, religion or personal life.",
   "Add a short note with one thing you appreciate about them.",
   "Taking part is optional. Tell the organiser before you open your box.",
+  "Tasks are optional. You can change or skip yours privately.",
 ];
 
 export default function Info() {
@@ -46,7 +49,15 @@ export default function Info() {
             </li>
           ))}
         </ol>
+        <NoAi className="mt-6" />
       </section>
     </>
   );
 }
+
+export const NoAi = ({ className = "" }: { className?: string }) => (
+  <aside className={`rounded-2xl bg-deep p-4 text-white ${className}`}>
+    <p className="font-extrabold">No AI, please</p>
+    <p className="mt-1 leading-relaxed">{NO_AI}</p>
+  </aside>
+);

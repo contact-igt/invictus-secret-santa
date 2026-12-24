@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
+import { MyTask, SantaTask } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
 import type { PlayerView } from "@/lib/game";
 
@@ -33,14 +34,18 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
     [token, session],
   );
 
-  // Pick up new likes or an address when the person comes back to the tab.
+  // Pick up new likes, a task or an address while the page is open.
   useEffect(() => {
     if (!session) return;
     const refresh = () => {
       if (document.visibilityState === "visible") send("view").catch(() => {});
     };
     document.addEventListener("visibilitychange", refresh);
-    return () => document.removeEventListener("visibilitychange", refresh);
+    const timer = setInterval(refresh, 60_000);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      clearInterval(timer);
+    };
   }, [session, send]);
 
   async function openBox() {
@@ -107,6 +112,17 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
         </div>
       </Hero>
       <Below>
+        {view.task && (
+          <MyTask
+            task={view.task}
+            swap={(task) => send("swapTask", { task })}
+            skip={() => send("skipTask")}
+            done={(done) => send("doneTask", { done })}
+          />
+        )}
+        {gift && (
+          <SantaTask name={gift.name} sent={gift.task} pick={(task) => send("pickTask", { task })} />
+        )}
         {gift && (
           <section className="card">
             <h2 className="text-2xl">What {gift.name} likes</h2>
