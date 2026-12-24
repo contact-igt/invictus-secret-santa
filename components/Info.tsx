@@ -19,6 +19,8 @@ const RULES = [
   "Taking part is optional. Tell the organiser before you open your box.",
   "Tasks are optional. You can ask your Santa for a different one, or skip privately.",
   "Santas send two tasks, one Quick and one Creative. Do whichever you like. One is enough.",
+  "Santas can write their own Quick or Creative task. It is given only after the organiser approves it. The organiser sees only the words, not who wrote it or who it is for.",
+  "In your own task, leave out names and hints about who you are, anything about home, family, looks or religion, and photos of people.",
 ];
 
 export default function Info() {

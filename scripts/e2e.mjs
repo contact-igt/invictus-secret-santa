@@ -121,8 +121,8 @@ async function main() {
     check(`${a} refused once locked`, (await admin(a, x)).status === 409);
   let people = locked.json.people;
   people.forEach((p) => secretsSeen.add(tokenOf(p)));
-  const adminClean = (v) => keysAre(v, ["locked", "people", "revealOpen", "tasksDone"]) && Number.isInteger(v.tasksDone) &&
-    v.people.every((p) => keysAre(p, ["id", "name", "path", "opened", "likes"]));
+  const adminClean = (v) => keysAre(v, ["locked", "people", "revealOpen", "tasksDone", "customs"]) && Number.isInteger(v.tasksDone) &&
+    v.customs.every((c) => keysAre(c, ["id", "text"])) && v.people.every((p) => keysAre(p, ["id", "name", "path", "opened", "likes"]));
   check("admin response has status only, no pairs", adminClean(locked.json));
   check("links are long and unique", new Set(people.map(tokenOf)).size === NAMES.length && people.every((p) => /^\/s#[0-9a-f]{48}$/.test(p.path)));
 
@@ -232,7 +232,7 @@ async function main() {
   };
   const pairOf = (t) => `${t?.quick} ${t?.creative}`;
   const first = await pick(s0, "q03", "c05");
-  check("one Quick and one Creative can be sent", first.status === 200 && same(first.json.view.gift.task, { quick: "q03", creative: "c05", locked: false, auto: false, asked: { quick: false, creative: false } }));
+  check("one Quick and one Creative can be sent", first.status === 200 && same(first.json.view.gift.task, { quick: "q03", creative: "c05", locked: false, auto: false, asked: { quick: false, creative: false }, texts: { quick: null, creative: null }, own: { quick: null, creative: null } }));
   await pick(s1, "q02", "c12");
   await pick(s2, "q01", "c01");
   check("picks can be changed", pairOf((await pick(s2, "q01", "c07")).json.view?.gift.task) === "q01 c07");
@@ -281,8 +281,8 @@ async function main() {
     match &&= `${mine.quick.id} ${mine.creative.id}` === pairOf(sent) && mine.quick.state === "sent" && mine.creative.state === "sent" && sent.locked === true;
     if (picks[p.id]) match &&= pairOf(sent) === picks[p.id] && sent.auto === false;
     else auto &&= sent.auto === true && quickIds.includes(sent.quick) && creativeIds.includes(sent.creative);
-    shape &&= keysAre(mine, ["quick", "creative", "skipped", "done"]) && !mine.skipped && !mine.done && keysAre(sent, ["quick", "creative", "locked", "auto", "asked"]) &&
-      keysAre(mine.quick, ["id", "state"]) && keysAre(mine.creative, ["id", "state"]) && same(sent.asked, { quick: false, creative: false });
+    shape &&= keysAre(mine, ["quick", "creative", "skipped", "done"]) && !mine.skipped && !mine.done && keysAre(sent, ["quick", "creative", "locked", "auto", "asked", "texts", "own"]) &&
+      keysAre(mine.quick, ["id", "text", "state"]) && keysAre(mine.creative, ["id", "text", "state"]) && same(sent.asked, { quick: false, creative: false });
     shape &&= keysAre(got.json, ["view"]) && keysAre(got.json.view, ["opened", "likes", "address", "canAddAddress", "task", "gift"]) &&
       keysAre(got.json.view.gift, ["name", "likes", "address", "task"]);
     hint &&= !mentions(got.text, others(person.name, S.get(chain[person.id]).name)) && !got.text.includes(p.id);
@@ -323,7 +323,7 @@ async function main() {
     const ask = async (kind) => { mine[kind].state = "asked"; sent.asked[kind] = true; await step("ask", me, "askTask", { kind }, two); };
     const replace = async (id, what = "replace") => {
       const { kind } = TASKS.find((t) => t.id === id);
-      mine[kind] = { id, state: "new" };
+      mine[kind] = { id, text: null, state: "new" };
       Object.assign(sent, { [kind]: id, auto: false });
       sent.asked[kind] = false;
       await step(what, santa, "replaceTask", { task: id }, two);
@@ -371,7 +371,7 @@ async function main() {
       seen.race &&= same((await sentBy(santa)).asked, { quick: true, creative: true });
       const [q, k] = [other("quick"), other("creative")];
       await Promise.all([q, k].map((task) => act(santa, "replaceTask", { task })));
-      Object.assign(mine, { quick: { id: q, state: "new" }, creative: { id: k, state: "new" } });
+      Object.assign(mine, { quick: { id: q, text: null, state: "new" }, creative: { id: k, text: null, state: "new" } });
       seen.race &&= same(await taskOf(me), { quick: mine.quick, creative: mine.creative, skipped: false, done: false });
     }
   }
@@ -406,7 +406,7 @@ async function main() {
   const undone = await snapshot();
   const doneView = (await act(doer, "doneTask", { done: true })).json.view.task;
   const nowDone = await snapshot();
-  check("done is saved", doerQuick.state === "asked" && same(doneView, { quick: doerQuick, creative: { id: "c02", state: "new" }, skipped: false, done: true }));
+  check("done is saved", doerQuick.state === "asked" && same(doneView, { quick: doerQuick, creative: { id: "c02", text: null, state: "new" }, skipped: false, done: true }));
   check("done shows only to the person and in the total", changed(undone, nowDone).split(",").sort().join() === ["admin", doer.id].sort().join());
   const strictAdmin = JSON.parse(nowDone.admin);
   check("admin sees a total only", adminClean(strictAdmin) && strictAdmin.tasksDone === 1 && without(undone.admin, (v) => { v.tasksDone = 0; }) === without(nowDone.admin, (v) => { v.tasksDone = 0; }));
@@ -416,6 +416,111 @@ async function main() {
   await act(c, "skipTask");
   check("total counts everyone who is done", (await call("/api/admin")).json.tasksDone === 2);
   check("admin and reveal pages say nothing about skips or senders", !/skipped|"pick"|"auto"|"asked"/.test((await pageText("/admin", true)) + (await pageText("/reveal", true))));
+
+  section("Santa tasks: own words in place of Quick or Creative");
+  {
+    const own = (p, kind, text) => act(p, "ownTask", { kind, text });
+    const choose = (p, quick, creative) => act(p, "pickTasks", { quick, creative });
+    const customs = async () => (await call("/api/admin")).json.customs;
+    const idOf = async (text) => (await customs()).find((c) => c.text === text)?.id;
+    const decide = async (text, approve) => (await admin("decideTask", { id: await idOf(text), approve })).status;
+    const ids = (x, y) => changed(x, y).split(",").filter(Boolean).sort().join();
+    const both = (...list) => list.sort().join();
+    // Any two whose person is not "a", because later checks rely on the tasks "a" has by now.
+    const [w, w2] = [...S.values()].filter((p) => chain[p.id] !== a.id);
+    const person = S.get(chain[w.id]), person2 = S.get(chain[w2.id]);
+    const T1 = "Write a haiku about your keyboard \u{1F384}", T2 = "Name your chair and explain why, in one line", T3 = "Describe lunch as a film trailer", T4 = "Rename the coffee machine";
+    const at6 = async () => { await setClock(PICK_UNTIL + 2000); await signInAll(); };
+    const before6 = async () => { await setClock(PICK_UNTIL - HOUR); await signInAll(); };
+
+    // Start both from a clean slate, as on the evening itself.
+    const clean = async () => {
+      for (const p of [person, person2]) {
+        const key = (await shim.run("KEYS", `iss:r:*:p:${p.id}`))[0];
+        for (const f of ["pair", "ask-quick", "ask-creative", "swap-quick", "swap-creative", "own-quick", "own-creative", "next-quick", "next-creative"]) await shim.run("HDEL", key, f);
+      }
+      await shim.run("DEL", approvalKey.replace("custom-key", "custom"));
+    };
+    const approvalKey = (await shim.run("KEYS", "iss:r:*:custom-key"))[0];
+    await clean();
+    await before6();
+
+    // The draw on the live site was made before this feature, so it has no approval key yet.
+    await shim.run("DEL", approvalKey);
+    check("without an approval key it is refused, not half saved", (await choose(w, { own: T1 }, "c01")).status === 409 && (await sentBy(w)).quick === null);
+    check("an older draw gets its key when the organiser opens the page", (await customs()).length === 0 && (await shim.run("EXISTS", approvalKey)) === 1);
+
+    const s = await snapshot();
+    const sent = await choose(w, { own: `  ${T1}\n ` }, "c03");
+    const after1 = await snapshot();
+    check("own words can stand in for the Quick task", sent.status === 200 && same(sent.json.view.gift.task.own, { quick: { text: T1, status: "waiting" }, creative: null }) && sent.json.view.gift.task.creative === "c03");
+    check("only the Santa and the organiser see it waiting", ids(s, after1) === both("admin", w.id));
+    const got = JSON.parse(after1.admin);
+    check("the organiser gets the words and nothing else", adminClean(got) && same(got.customs.map((c) => c.text), [T1]) &&
+      without(s.admin, (v) => { v.customs = 0; }) === without(after1.admin, (v) => { v.customs = 0; }) &&
+      ![...S.values()].some((p) => JSON.stringify(got.customs).includes(p.id) || JSON.stringify(got.customs).includes(p.name)));
+    const raw = JSON.stringify(await shim.run("HGETALL", approvalKey.replace("custom-key", "custom")));
+    check("waiting tasks are unreadable in the database", raw.length > 100 && !raw.includes("haiku") && !raw.includes(Buffer.from("haiku").toString("base64").slice(0, 6)));
+
+    let bad = true;
+    for (const t of ["", "short", "x".repeat(161), " ".repeat(40), 5, ["Write a long poem"], { a: 1 }, null]) {
+      bad &&= (await choose(w2, { own: t }, "c01")).status === 400 && (await choose(w2, "q01", { own: t })).status === 400;
+    }
+    check("too short, too long or not text refused", bad && (await sentBy(w2)).quick === null);
+    check("both kinds are still needed", (await choose(w2, { own: T2 }, null)).status === 400 && (await choose(w2, undefined, { own: T2 })).status === 400);
+
+    const firstId = await idOf(T1);
+    await choose(w, { own: T1 }, "c04");
+    check("changing the other task keeps the one waiting", (await idOf(T1)) === firstId && (await sentBy(w)).creative === "c04");
+    await choose(w, { own: T2 }, "c04");
+    check("new words replace the old ones", same((await customs()).map((c) => c.text), [T2]) && (await admin("decideTask", { id: firstId, approve: true })).status === 409);
+    await choose(w, "q02", "c04");
+    check("going back to the list takes it back", (await customs()).length === 0 && same((await sentBy(w)).own, { quick: null, creative: null }) && (await sentBy(w)).quick === "q02");
+
+    await choose(w, { own: T1 }, { own: T2 });
+    await choose(w2, "q05", { own: T3 });
+    check("both can be own words, and several wait together", (await customs()).length === 3);
+    const b5 = await snapshot();
+    const okd = [await decide(T1, true), await decide(T2, false)];
+    const b6 = await snapshot();
+    check("the organiser can approve and decline", okd.join() === "200,200" && (await sentBy(w)).own.quick.status === "approved" && (await sentBy(w)).own.creative.status === "declined");
+    check("nobody else sees a decision before 6 PM, the person included", ids(b5, b6) === both("admin", w.id));
+
+    await at6();
+    let mine = await taskOf(person);
+    check("the person gets the approved words in place of Quick", same(mine.quick, { id: "own", text: T1, state: "sent" }));
+    check("a declined one gives them the listed task, without a trace", mine.creative.id === "c04" && mine.creative.text === null && !JSON.stringify(mine).includes(T2));
+    let two = await act(person2, "view");
+    check("one still waiting gives a listed task, without a trace", TASKS.some((t) => t.id === two.json.view.task.creative.id) && ![T3, "waiting", "declined"].some((x) => without(two.text, (v) => { delete v.view.gift; }).includes(x)));
+    const b7 = await snapshot();
+    await decide(T3, true);
+    check("approved after 6 PM, it reaches only that person", (await taskOf(person2)).creative.text === T3 && ids(b7, await snapshot()) === both("admin", w2.id, person2.id));
+    check("own words do not name the Santa", !(await act(person2, "view")).text.includes(w2.id) && !mentions((await act(person2, "view")).text, others(person2.name, S.get(chain[person2.id]).name)));
+
+    check("after 6 PM own words need a request", (await own(w, "quick", T4)).status === 403 && (await choose(w, { own: T4 }, "c01")).status === 403);
+    check("a declined one can be tried again after 6 PM", (await own(w, "creative", T4)).status === 200 && (await decide(T4, true)) === 200 && (await taskOf(person)).creative.text === T4);
+    await act(person, "askTask", { kind: "quick" });
+    check("own words can be asked to change too", (await taskOf(person)).quick.state === "asked" && (await sentBy(w)).asked.quick);
+    await own(w, "quick", T2);
+    mine = await taskOf(person);
+    check("while the new one waits they keep the one they had", mine.quick.text === T1 && mine.quick.state === "asked");
+    await decide(T2, true);
+    mine = await taskOf(person);
+    check("own words answer a request once approved", mine.quick.text === T2 && mine.quick.state === "new" && !(await sentBy(w)).asked.quick);
+    await act(person, "askTask", { kind: "quick" });
+    await own(w, "quick", T3);
+    const late = await idOf(T3);
+    await act(w, "replaceTask", { task: "q06" });
+    mine = await taskOf(person);
+    check("picking from the list instead takes the waiting one back", same(mine.quick, { id: "q06", text: null, state: "new" }) && (await admin("decideTask", { id: late, approve: true })).status === 409);
+    check("needs the PIN session and a real kind", (await player(w.token, "ownTask", { kind: "quick", text: T2 })).status === 401 && (await own(w, "both", T2)).status === 400);
+    check("approving needs the organiser", (await call("/api/admin", { action: "decideTask", id: late, approve: true }, { asOrganiser: false })).status === 401);
+    // One of each kind stays waiting for the database checks below.
+    await act(person2, "askTask", { kind: "quick" });
+    await own(w2, "quick", T4);
+    await act(person, "askTask", { kind: "creative" });
+    await own(w, "creative", T1);
+  }
 
   section("What the database holds");
   const dump = async () => {
@@ -459,7 +564,7 @@ async function main() {
       return true;
     } catch { return false; }
   };
-  const TASK_FIELDS = ["pair", "ask-quick", "ask-creative", "swap-quick", "swap-creative", "answer"];
+  const TASK_FIELDS = ["pair", "ask-quick", "ask-creative", "swap-quick", "swap-creative", "answer", "own-quick", "own-creative", "next-quick", "next-creative"];
   const targets = [[sealed, sealedKey]];
   for (const k of roundKeys.filter((k) => /:p:[^:]+$/.test(k)))
     for (const field of ["box", "likes", ...TASK_FIELDS]) {
@@ -554,7 +659,7 @@ async function main() {
   const later = TASKS.find((t) => t.kind === "quick" && t.id !== opened.json.view.task.quick.id).id;
   const answered = await act(S.get(santaOf[a.id]), "replaceTask", { task: later });
   check("a waiting request survives the reset", opened.json.view.task.quick.state === "asked" && answered.status === 200 &&
-    same((await player(fresh, "view", { session: again.json.session })).json.view.task.quick, { id: later, state: "new" }));
+    same((await player(fresh, "view", { session: again.json.session })).json.view.task.quick, { id: later, text: null, state: "new" }));
 
   section("Reshuffle and delete");
   check("reshuffle needs the typed word", (await admin("reshuffle", { confirm: "yes" })).status === 400);
@@ -562,7 +667,7 @@ async function main() {
   const re = await admin("reshuffle", { confirm: "RESHUFFLE" });
   re.json.people.forEach((p) => secretsSeen.add(tokenOf(p)));
   check("reshuffle locks a new draw, statuses cleared", re.json.locked && re.json.people.every((p) => !p.opened && !p.likes) && re.json.revealOpen === false);
-  check("reshuffle clears the tasks", re.json.tasksDone === 0 && !/"(pair|answer|(ask|swap)-(quick|creative))"/.test(await dump()));
+  check("reshuffle clears the tasks", re.json.tasksDone === 0 && !/"(pair|answer|(ask|swap|own|next)-(quick|creative))"|haiku/.test(await dump()) && re.json.customs.length === 0 && !(await shim.run("KEYS", "iss:r:*:custom")).length);
   let dead = true;
   for (const p of S.values()) {
     dead &&= (await player(p.token, "unlock", { pin: p.pin })).status === 404;

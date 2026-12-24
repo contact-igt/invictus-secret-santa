@@ -49,8 +49,15 @@ function myTasks(task: PlayerView["task"]) {
   return { ok: true, status: "Added" };
 }
 
-function theirTasks(task: NonNullable<PlayerView["gift"]>["task"]) {
-  if (task.asked.quick || task.asked.creative) return { ok: false, status: "New request" };
+type Sent = NonNullable<PlayerView["gift"]>["task"];
+const KINDS = ["quick", "creative"] as const;
+/** A request the Santa has not answered yet, with a pick or with their own words. */
+export const needsAnswer = (task: Sent) => KINDS.some((k) => task.asked[k] && task.own[k]?.status !== "waiting");
+
+function theirTasks(task: Sent) {
+  if (needsAnswer(task)) return { ok: false, status: "New request" };
+  if (KINDS.some((k) => task.own[k]?.status === "declined")) return { ok: false, status: "Not approved" };
+  if (KINDS.some((k) => task.own[k]?.status === "waiting")) return { ok: false, status: "Waiting for approval" };
   if (!task.quick) return { ok: false, status: "Not added" };
   return { ok: true, status: task.auto ? "Added at random" : "Added" };
 }
@@ -58,14 +65,24 @@ function theirTasks(task: NonNullable<PlayerView["gift"]>["task"]) {
 /** What is added and what is not, for the player and for the person they drew. */
 export default function Overview({ view }: { view: PlayerView }) {
   const { gift } = view;
-  const asked = gift?.task.asked.quick || gift?.task.asked.creative;
+  const asked = gift && needsAnswer(gift.task);
+  // For Santas who had picked before they could write their own.
+  const canWriteOwn = gift && !gift.task.locked && gift.task.quick && !KINDS.some((k) => gift.task.own[k]);
   return (
     <section className="card">
-      {asked && gift && (
+      {asked && (
         <button type="button" onClick={() => goTo("their-tasks")} className="mb-5 w-full rounded-2xl bg-deep p-4 text-left text-white">
           <span className="block font-bold">New request</span>
           <span className="mt-1 block text-xl font-extrabold break-words">{gift.name} would like a different task</span>
           <span className="mt-1 block underline">Pick one now</span>
+        </button>
+      )}
+      {canWriteOwn && (
+        <button type="button" onClick={() => goTo("their-tasks")} className="mb-5 w-full rounded-2xl border-[3px] border-emerald bg-mist p-4 text-left">
+          <span className="block font-bold text-deep">New</span>
+          <span className="mt-1 block text-xl font-extrabold break-words">You can now write your own task for {gift.name}</span>
+          <span className="mt-1 block">Use it in place of the Quick or Creative one, before 6 PM on Thursday. The organiser approves it first, without seeing who wrote it or who it is for.</span>
+          <span className="mt-2 block font-bold text-deep underline">See their tasks</span>
         </button>
       )}
       <h2 className="text-2xl">What is added</h2>

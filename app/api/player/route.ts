@@ -1,5 +1,5 @@
 import {
-  answerTask, askTask, findPlayer, markOpened, pickTasks, replaceTask, pinLimitKey, playerView, saveAddress, saveLikes, storeFirstPin,
+  answerTask, askTask, findPlayer, markOpened, pickTasks, replaceTask, pinLimitKey, playerView, saveAddress, saveLikes, storeFirstPin, writeOwnTask,
 } from "@/lib/game";
 import { ApiError, readBody, respond } from "@/lib/http";
 import { clearTries, takeTry } from "@/lib/limit";
@@ -48,6 +48,7 @@ export const POST = (req: Request) =>
       case "pickTasks": await pickTasks(player, b.quick, b.creative); break;
       case "askTask": await askTask(player, b.kind); break;
       case "replaceTask": await replaceTask(player, b.task); break;
+      case "ownTask": await writeOwnTask(player, b.kind, b.text); break;
       case "skipTask": await answerTask(player, { skip: true }); break;
       case "doneTask": await answerTask(player, { done: b.done === true }); break;
       case "address": await saveAddress(player, b.address); break;

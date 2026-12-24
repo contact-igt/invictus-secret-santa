@@ -3,10 +3,11 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import GiftBox from "./GiftBox";
 import Hero, { Below } from "./Hero";
-import Overview, { likesStatus, Status } from "./Overview";
+import Overview, { likesStatus, needsAnswer, Status } from "./Overview";
 import { MyTask, SantaTask, TaskRequest } from "./Tasks";
 import { api, ApiFailure } from "@/lib/client";
 import type { PlayerView } from "@/lib/game";
+import type { Kind } from "@/lib/tasks";
 
 type Props = { token: string; name: string; hasPin: boolean; children: ReactNode };
 
@@ -51,13 +52,14 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
 
   const wants = view?.gift?.task.asked;
   const asked = Boolean(wants?.quick || wants?.creative);
+  const unanswered = view?.gift ? needsAnswer(view.gift.task) : false;
   // Shows in the browser tab too, for a Santa who has the page open in the background.
   useEffect(() => {
-    if (!asked) return;
+    if (!unanswered) return;
     const title = document.title;
     document.title = `(1) New request · ${title}`;
     return () => { document.title = title; };
-  }, [asked]);
+  }, [unanswered]);
 
   async function openBox() {
     setOpening(true);
@@ -94,6 +96,7 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
     );
 
   const gift = view.gift;
+  const writeOwn = (kind: Kind, text: string) => send("ownTask", { kind, text });
   return (
     <>
       <Hero>
@@ -163,9 +166,9 @@ export default function PlayerClient({ token, name, hasPin, children }: Props) {
             </section>
             <div id="their-tasks" className="scroll-mt-4">
               {asked ? (
-                <TaskRequest name={gift.name} sent={gift.task} replace={(task) => send("replaceTask", { task })} />
+                <TaskRequest name={gift.name} sent={gift.task} replace={(task) => send("replaceTask", { task })} write={writeOwn} />
               ) : (
-                <SantaTask name={gift.name} sent={gift.task} pick={(quick, creative) => send("pickTasks", { quick, creative })} />
+                <SantaTask name={gift.name} sent={gift.task} pick={(quick, creative) => send("pickTasks", { quick, creative })} write={writeOwn} />
               )}
             </div>
           </Group>
@@ -273,13 +276,18 @@ function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) =
     <form id="my-likes" className="card scroll-mt-4" onSubmit={submit}>
       <CardTitle title="Your likes" {...likesStatus(saved)} />
       <p className="mt-2">Three things you like. Only your own Santa sees them. Add them by 7 PM on Thursday.</p>
-      <div className="mt-4 space-y-3">
+      <div className="mt-4 rounded-2xl border-[3px] border-emerald bg-mist p-4">
+        <p className="text-lg font-extrabold">Two ways to add</p>
+        <p className="mt-1"><b>Type your own</b> in the boxes, or <b>tap an idea</b> below them. You can mix both. Then press Save.</p>
+      </div>
+      <p className="mt-5 text-lg font-bold">Type your own</p>
+      <div className="mt-2 space-y-3">
         {likes.map((like, i) => (
           <input
             key={i}
             className="field"
             aria-label={`Like ${i + 1}`}
-            placeholder={`For example: ${hints[i]}`}
+            placeholder={`Type here, like: ${hints[i]}`}
             maxLength={120}
             value={like}
             onChange={(e) => {
@@ -289,7 +297,8 @@ function LikesForm({ saved, save }: { saved: string[]; save: (likes: string[]) =
           />
         ))}
       </div>
-      <p className="mt-4 font-bold">Need an idea? Tap to add</p>
+      <p className="mt-5 text-lg font-bold">Or tap an idea to add it</p>
+      {free < 0 && <p className="mt-1">All three boxes are full. Clear a box to add something else.</p>}
       <div className="mt-2 flex flex-wrap gap-2">
         {IDEAS.map((idea) => {
           const used = likes.includes(idea);

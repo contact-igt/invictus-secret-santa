@@ -226,6 +226,30 @@ function Locked({ view, act, busy, say }: {
       )}
       <section className="card flex flex-col gap-4">
         <div>
+          <h2 className="text-xl font-bold">Tasks to approve ({view.customs.length})</h2>
+          <p className="mt-1">
+            Santas can write their own task in place of a Quick or Creative one. You see only the words, not who wrote it or who it is for. You are playing too, so one may be for you.
+          </p>
+        </div>
+        {view.customs.length === 0 && <p className="font-semibold text-deep">Nothing is waiting.</p>}
+        <ul className="flex flex-col gap-3">
+          {view.customs.map((c) => (
+            <li key={c.id} className="rounded-2xl bg-mist p-4">
+              <p className="text-lg font-bold break-words">{c.text}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button className="btn" disabled={busy} onClick={() => act({ action: "decideTask", id: c.id, approve: true }, "Approved. Their person can see it from 6 PM on Thursday.")}>
+                  Approve
+                </button>
+                <button className="btn-quiet bg-white text-deep" disabled={busy} onClick={() => act({ action: "decideTask", id: c.id, approve: false }, "Declined. The Santa can write another one.")}>
+                  Decline
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="card flex flex-col gap-4">
+        <div>
           <h2 className="text-xl font-bold">Invite links</h2>
           <p className="mt-1 text-lg font-semibold text-deep">
             {opened} of {total} opened, {liked} of {total} added likes

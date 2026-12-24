@@ -1,5 +1,5 @@
 import {
-  addPerson, adminView, cancelRound, deleteEverything, removePerson, renamePerson,
+  addPerson, adminView, cancelRound, decideOwnTask, deleteEverything, removePerson, renamePerson,
   resetLink, setRevealOpen, shuffleAndLock,
 } from "@/lib/game";
 import { ApiError, readBody, respond } from "@/lib/http";
@@ -29,6 +29,7 @@ export const POST = (req: Request) =>
         await cancelRound();
         if (!b.editFirst) await shuffleAndLock(master);
         break;
+      case "decideTask": await decideOwnTask(b.id, b.approve === true); break;
       case "revealOpen": await setRevealOpen(b.open === true); break;
       case "deleteAll":
         if (b.confirm !== "DELETE") throw new ApiError(400, "Type DELETE to confirm.");

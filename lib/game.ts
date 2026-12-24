@@ -1,5 +1,6 @@
 import "server-only";
 import { createHmac } from "node:crypto";
+import { approvalKey, cleanText, openSealed, pad, sealFor, unpad } from "./custom";
 import { drawChain } from "./draw";
 import { ApiError } from "./http";
 import { deleteMatching, hgetall, redis, transaction } from "./redis";
@@ -29,6 +30,10 @@ const K = {
   person: (r: string, id: string) => `iss:r:${r}:p:${id}`,
   open: (r: string) => `iss:r:${r}:open`,
   stage: (r: string) => `iss:r:${r}:stage`,
+  /** Santas' own tasks: the organiser's public key, those waiting, and the decisions. Never who wrote them. */
+  approvalKey: (r: string) => `iss:r:${r}:custom-key`,
+  waiting: (r: string) => `iss:r:${r}:custom`,
+  decided: (r: string) => `iss:r:${r}:decided`,
 };
 export const pinLimitKey = (round: string, id: string) => `${K.person(round, id)}:pin`;
 
@@ -145,13 +150,16 @@ export async function adminView(master: Buffer) {
   const game = await getGame();
   if (!game) return { locked: false as const, people: await getPeople() };
   const { tokens, keys } = await unseal(game, master);
+  const publicKey = approvalKey(master, game.round);
+  if ((await redis<string | null>("GET", K.approvalKey(game.round))) !== publicKey)
+    await redis("SET", K.approvalKey(game.round), publicKey);
   let tasksDone = 0;
   const people = await Promise.all(
     game.people.map(async ({ id, name }) => {
       const key = K.person(game.round, id);
       const h = await hgetall(key);
       // Only the total leaves this function. Who is done, changed or skipped does not.
-      if (Date.now() >= PICK_UNTIL && ownTask(key, h, keys[id]).done) tasksDone++;
+      if (Date.now() >= PICK_UNTIL && ownTask(key, h, keys[id], {}).done) tasksDone++;
       return {
         id, name,
         // Browsers never send the part after "#", so links stay out of the hosting logs.
@@ -161,7 +169,7 @@ export async function adminView(master: Buffer) {
       };
     }),
   );
-  return { locked: true as const, people, tasksDone, revealOpen: await isRevealOpen(game) };
+  return { locked: true as const, people, tasksDone, customs: await waitingTasks(game, master), revealOpen: await isRevealOpen(game) };
 }
 export type AdminView = Awaited<ReturnType<typeof adminView>>;
 
@@ -214,12 +222,12 @@ function readNotes(key: string, h: Record<string, string>, secret: string) {
 
 /** Everything one player may see. The match is left out until they open their box. */
 export async function playerView(p: Player) {
-  const record = await hgetall(p.key);
+  const [record, decided] = await Promise.all([hgetall(p.key), hgetall(K.decided(p.game.round))]);
   const view = {
     opened: Boolean(record.opened),
     ...readNotes(p.key, record, p.box.ownKey),
     canAddAddress: await hadTurn(p.game, p.id),
-    task: Date.now() >= PICK_UNTIL ? ownTask(p.key, record, p.box.ownKey) : null,
+    task: Date.now() >= PICK_UNTIL ? ownTask(p.key, record, p.box.ownKey, decided) : null,
     gift: null as null | { name: string; likes: string[]; address: string; task: SentTask },
   };
   if (view.opened) {
@@ -229,7 +237,7 @@ export async function playerView(p: Player) {
     view.gift = {
       name: receiver.name,
       ...readNotes(key, h, p.box.receiverKey),
-      task: sentTask(key, h, p.box.receiverKey),
+      task: sentTask(key, h, p.box.receiverKey, decided),
     };
   }
   return view;
@@ -242,6 +250,14 @@ export type PlayerView = Awaited<ReturnType<typeof playerView>>;
 type Pair = { quick: string; creative: string };
 /** Written by the Santa, one per kind. `met` counts the requests already answered, as two digits. */
 type Swap = { id: string; met: string };
+/**
+ * A task the Santa wrote, used in place of a Quick or Creative one once the organiser approves it.
+ * `next-` holds the latest one. `own-` keeps the approved one before it, so the person never loses
+ * a task they already have while a newer one waits.
+ */
+type Own = { id: string; text: string; met: string };
+type Decided = Record<string, string>;
+const OWN = "own";
 /** Written by the person, and never shown to the Santa. */
 type Answer = { s: 0 | 1; d: 0 | 1 };
 
@@ -262,7 +278,7 @@ function autoPair(secret: string): Pair {
 }
 
 /** Both sides of the exchange. The person and the Santa write separate fields, so neither overwrites the other. */
-function readTasks(key: string, h: Record<string, string>, secret: string) {
+function readTasks(key: string, h: Record<string, string>, secret: string, decided: Decided) {
   const read = <T>(field: string): T | null =>
     h[field] ? JSON.parse(decrypt(h[field], Buffer.from(secret, "base64"), `${key}:${field}`)) : null;
   const locked = Date.now() >= PICK_UNTIL;
@@ -271,51 +287,131 @@ function readTasks(key: string, h: Record<string, string>, secret: string) {
     picked ?? (locked ? autoPair(secret) : { quick: null, creative: null });
   const one = (kind: Kind) => {
     const swap = read<Swap>(`swap-${kind}`);
-    const met = swap?.met ?? "00";
-    return { id: swap?.id ?? first[kind], met, ask: read<string>(`ask-${kind}`) ?? "00", swapped: Boolean(swap) };
+    const listMet = swap?.met ?? "00";
+    // Anything written before the last swap from the list is out of date.
+    const fresh = (own: Own | null) => (own && own.met >= listMet ? own : null);
+    const next = fresh(read<Own>(`next-${kind}`));
+    const status = !next ? null : decided[next.id] === "1" ? "approved" as const : decided[next.id] === "0" ? "declined" as const : "waiting" as const;
+    const used = status === "approved" ? next : fresh(read<Own>(`own-${kind}`));
+    return {
+      id: used ? OWN : swap?.id ?? first[kind],
+      text: used ? unpad(used.text) : null,
+      met: used?.met ?? listMet,
+      ask: read<string>(`ask-${kind}`) ?? "00",
+      next, status,
+    };
   };
   const quick = one("quick"), creative = one("creative");
   return {
-    locked, quick, creative,
-    auto: locked && !picked && !quick.swapped && !creative.swapped,
+    locked, quick, creative, picked,
+    auto: locked && !picked && [quick, creative].every((t) => t.met === "00" && !t.text),
     asked: { quick: quick.ask > quick.met, creative: creative.ask > creative.met },
     answer: read<Answer>("answer"),
   };
 }
+const sealField = (key: string, field: string, secret: string, value: unknown) =>
+  ["HSET", key, field, encrypt(JSON.stringify(value), Buffer.from(secret, "base64"), `${key}:${field}`)];
 const writeField = (key: string, field: string, secret: string, value: unknown) =>
-  redis("HSET", key, field, encrypt(JSON.stringify(value), Buffer.from(secret, "base64"), `${key}:${field}`));
+  redis(...sealField(key, field, secret, value));
 
 /** What the Santa may see: the tasks and any request, but never a skip or a done. */
-function sentTask(key: string, h: Record<string, string>, secret: string) {
-  const { quick, creative, locked, auto, asked } = readTasks(key, h, secret);
-  return { quick: quick.id, creative: creative.id, locked, auto, asked };
+function sentTask(key: string, h: Record<string, string>, secret: string, decided: Decided) {
+  const { quick, creative, locked, auto, asked } = readTasks(key, h, secret, decided);
+  const own = (t: typeof quick) => (t.next ? { text: unpad(t.next.text), status: t.status! } : null);
+  return {
+    quick: quick.id, creative: creative.id, locked, auto, asked,
+    texts: { quick: quick.text, creative: creative.text },
+    own: { quick: own(quick), creative: own(creative) },
+  };
 }
 type SentTask = ReturnType<typeof sentTask>;
 
-function ownTask(key: string, h: Record<string, string>, secret: string) {
-  const { asked, answer, ...tasks } = readTasks(key, h, secret);
+/** What the person may see. One that waits or was declined never shows. */
+function ownTask(key: string, h: Record<string, string>, secret: string, decided: Decided) {
+  const { asked, answer, ...tasks } = readTasks(key, h, secret, decided);
   const one = (kind: Kind) => ({
     id: tasks[kind].id!,
-    state: asked[kind] ? ("asked" as const) : tasks[kind].swapped ? ("new" as const) : ("sent" as const),
+    text: tasks[kind].text,
+    state: asked[kind] ? ("asked" as const) : tasks[kind].met > "00" ? ("new" as const) : ("sent" as const),
   });
   return { quick: one("quick"), creative: one("creative"), skipped: answer?.s === 1, done: answer?.d === 1 };
 }
 
 const receiverKey = (p: Player) => K.person(p.game.round, p.box.receiver);
 
-/** The Santa's own choice, before 6 PM. */
+/** The person's tasks as their Santa's actions need them. */
+async function receiverTasks(p: Player) {
+  if (!p.record.opened) throw new ApiError(403, "Open your box first.");
+  const key = receiverKey(p);
+  const [h, decided] = await Promise.all([hgetall(key), hgetall(K.decided(p.game.round))]);
+  return { key, ...readTasks(key, h, p.box.receiverKey, decided) };
+}
+type Now = Awaited<ReturnType<typeof receiverTasks>>;
+
+/** Takes back one that is still waiting or was declined. */
+const dropNext = (p: Player, now: Now, kind: Kind): string[][] => {
+  const { next } = now[kind];
+  if (!next) return [];
+  return [["HDEL", now.key, `next-${kind}`], ["HDEL", K.waiting(p.game.round), next.id], ["HDEL", K.decided(p.game.round), next.id]];
+};
+
+/** Puts the Santa's own words in line for approval. */
+async function ownWrites(p: Player, now: Now, kind: Kind, text: string, met: string): Promise<string[][]> {
+  const { round } = p.game;
+  const { next, status } = now[kind];
+  if (next && status === "waiting" && next.met === met && unpad(next.text) === text) return [];
+  const publicKey = await redis<string | null>("GET", K.approvalKey(round));
+  if (!publicKey) throw new ApiError(409, "The organiser has not opened approvals yet. Please try again a little later, or pick from the list.");
+  const id = newId();
+  const own: Own = { id, text: pad(text), met };
+  return [
+    ...(next && status === "approved" ? [sealField(now.key, `own-${kind}`, p.box.receiverKey, next)] : dropNext(p, now, kind)),
+    ["HSET", K.waiting(round), id, sealFor(publicKey, text, id)],
+    sealField(now.key, `next-${kind}`, p.box.receiverKey, own),
+  ];
+}
+
+const isOwn = (v: unknown): v is { own: unknown } => typeof v === "object" && v !== null && "own" in v;
+
+/** The Santa's choice before 6 PM. Each is a task from the list, or `{ own: "their words" }`. */
 export async function pickTasks(p: Player, quick: unknown, creative: unknown) {
-  const pair: Pair = { quick: checkTask(quick, "quick").id, creative: checkTask(creative, "creative").id };
+  const input = { quick, creative };
+  const clean = (kind: Kind) => {
+    const v = input[kind];
+    return isOwn(v) ? { own: cleanText(v.own) } : { id: checkTask(v, kind).id };
+  };
+  const chosen = { quick: clean("quick"), creative: clean("creative") };
   if (!p.record.opened) throw new ApiError(403, "Open your box first.");
   if (Date.now() >= PICK_UNTIL) throw new ApiError(403, "Picking closed at 6 PM, so these tasks cannot change now.");
-  await writeField(receiverKey(p), "pair", p.box.receiverKey, pair);
+  const now = await receiverTasks(p);
+  // What the person has if the Santa's own one is not approved.
+  const spare = now.picked ?? autoPair(p.box.receiverKey);
+  const pair: Pair = { quick: chosen.quick.id ?? spare.quick, creative: chosen.creative.id ?? spare.creative };
+  const writes = [sealField(now.key, "pair", p.box.receiverKey, pair)];
+  for (const kind of ["quick", "creative"] as const) {
+    const { own } = chosen[kind];
+    if (own === undefined) writes.push(...dropNext(p, now, kind), ["HDEL", now.key, `own-${kind}`]);
+    else if (now[kind].status !== "approved" || now[kind].text !== own) writes.push(...(await ownWrites(p, now, kind, own, "00")));
+  }
+  await transaction(writes);
+}
+
+/** The Santa's own words after 6 PM: to answer a request, or to try again after one was declined. */
+export async function writeOwnTask(p: Player, kind: unknown, input: unknown) {
+  if (kind !== "quick" && kind !== "creative") throw new ApiError(400, "Bad request.");
+  const text = cleanText(input);
+  const now = await receiverTasks(p);
+  const { status, met, ask, next } = now[kind];
+  if (!now.locked || !(now.asked[kind] || status === "waiting" || status === "declined"))
+    throw new ApiError(403, "They have not asked for a different one.");
+  await transaction(await ownWrites(p, now, kind, text, now.asked[kind] ? ask : next?.met ?? met));
 }
 
 /** The person asks their Santa for a different task. */
 export async function askTask(p: Player, input: unknown) {
   if (input !== "quick" && input !== "creative") throw new ApiError(400, "Bad request.");
   if (Date.now() < PICK_UNTIL) throw new ApiError(403, "Tasks open at 6 PM.");
-  const now = readTasks(p.key, p.record, p.box.ownKey);
+  const now = readTasks(p.key, p.record, p.box.ownKey, await hgetall(K.decided(p.game.round)));
   if (now.asked[input]) return;
   const { met } = now[input];
   if (met === "99") throw new ApiError(400, "You have asked too many times.");
@@ -325,19 +421,37 @@ export async function askTask(p: Player, input: unknown) {
 /** The Santa answers a request. Works only while there is one. */
 export async function replaceTask(p: Player, input: unknown) {
   const task = checkTask(input);
-  const key = receiverKey(p);
-  const now = readTasks(key, await hgetall(key), p.box.receiverKey);
-  if (!p.record.opened || !now.locked || !now.asked[task.kind])
+  const now = await receiverTasks(p);
+  if (!now.locked || !now.asked[task.kind])
     throw new ApiError(403, "They have not asked for a different one.");
   const { id, ask } = now[task.kind];
   if (id === task.id) throw new ApiError(400, "They already have that one. Pick another.");
-  await writeField(key, `swap-${task.kind}`, p.box.receiverKey, { id: task.id, met: ask } satisfies Swap);
+  const swap: Swap = { id: task.id, met: ask };
+  await transaction([
+    sealField(now.key, `swap-${task.kind}`, p.box.receiverKey, swap),
+    ...(now[task.kind].status === "approved" ? [] : dropNext(p, now, task.kind)),
+  ]);
 }
 
 export async function answerTask(p: Player, change: { skip: true } | { done: boolean }) {
   if (Date.now() < PICK_UNTIL) throw new ApiError(403, "Tasks open at 6 PM.");
   const answer: Answer = "skip" in change ? { s: 1, d: 0 } : { s: 0, d: change.done ? 1 : 0 };
   await writeField(p.key, "answer", p.box.ownKey, answer);
+}
+
+// ---------- approving ----------
+
+/** For the organiser: the words only. Sorted by a random id, so the order says nothing either. */
+async function waitingTasks(game: Game, master: Buffer) {
+  const all = await hgetall(K.waiting(game.round));
+  return Object.keys(all).sort().map((id) => ({ id, text: openSealed(master, game.round, all[id], id) }));
+}
+
+export async function decideOwnTask(id: unknown, approve: boolean) {
+  const { round } = await requireGame();
+  if (typeof id !== "string" || !(await redis<string | null>("HGET", K.waiting(round), id)))
+    throw new ApiError(409, "That task was changed or taken back.");
+  await transaction([["HSET", K.decided(round), id, approve ? "1" : "0"], ["HDEL", K.waiting(round), id]]);
 }
 
 // ---------- reveal ----------

@@ -48,6 +48,12 @@ export const findTask = (id: string | null) => TASKS.find((t) => t.id === id);
 /** Santas can pick until this moment, and tasks appear from it. */
 export const PICK_UNTIL = Date.parse("2026-12-24T18:00:00+05:30");
 
+/** Length of a task a Santa writes themselves. */
+/** A task from the list, or the Santa's own words. */
+export type Choice = string | { own: string };
+export const CUSTOM_MIN = 10;
+export const CUSTOM_MAX = 160;
+
 /** Where everyone posts their task answers. */
 export const DISCORD = "https://discord.gg/knMCC2YJ7";
 
