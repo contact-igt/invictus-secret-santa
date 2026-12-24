@@ -79,7 +79,7 @@ export default function Music() {
   const silent = usePathname().startsWith("/admin");
   const box = useRef<ReturnType<typeof musicBox> | null>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const [playing, setPlaying] = useState(false);
+  const [playing, setPlaying] = useState(true);
 
   const play = () => {
     box.current ??= musicBox();
@@ -87,9 +87,15 @@ export default function Music() {
     setPlaying(true);
   };
 
-  // Browsers only allow sound after a tap, so the first tap anywhere starts it.
+  // Start immediately when allowed; otherwise unlock on the first tap/keypress.
   useEffect(() => {
     if (silent) return;
+    if (!wanted()) {
+      queueMicrotask(() => setPlaying(false));
+      return;
+    }
+    box.current ??= musicBox();
+    box.current.play();
     const first = (e: Event) => {
       removeEventListener("pointerup", first);
       removeEventListener("keydown", first);
@@ -102,7 +108,6 @@ export default function Music() {
       removeEventListener("keydown", first);
       box.current?.close();
       box.current = null;
-      setPlaying(false);
     };
   }, [silent]);
 
